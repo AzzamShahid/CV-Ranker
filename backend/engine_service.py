@@ -53,11 +53,19 @@ def export_zip(report_body: dict, weight_body: dict, ledgers_by_index: dict[str,
 
 
 def settings_params(job_settings: dict) -> dict:
+    from cv_ranker.config import default_ui_provider
     allowed={'model_name','ollama_model','openrouter_model','embedding_model',
              'openrouter_context_tokens','openrouter_output_tokens',
-             'openrouter_max_requests_per_assessment'}
-    params={'llm_provider':job_settings.get('provider','ollama'),
-            'yake_top_k':job_settings.get('yake_top_k',40)}
+             'openrouter_max_requests_per_assessment','openrouter_max_requests_per_run',
+             'openrouter_request_interval_seconds','openrouter_retry_delay_seconds',
+             'openrouter_max_retry_after_seconds','exact_initialism_guard',
+             'max_requirements'}
+    provider = job_settings.get('provider')
+    if not provider:
+        provider = default_ui_provider()
+    params={'llm_provider':provider,
+            'yake_top_k':job_settings.get('yake_top_k',40),
+            'exact_initialism_guard':job_settings.get('exact_initialism_guard',True)}
     params.update({k:job_settings[k] for k in allowed if job_settings.get(k) is not None})
     return params
 
@@ -71,39 +79,62 @@ def evaluate_jd(jd_path: Path, job_settings: dict, progress=None, ranker_factory
     return engine.prepare_jd_review(jd_path)
 
 
+def create_ranker(job_settings: dict, *, semantic_dir: Path | None = None, progress=None, ranker_factory=None):
+    from cv_ranker.pipeline import CVRanker
+    from cv_ranker.config import Settings
+    params = settings_params(job_settings)
+    settings = Settings(**params)
+    return (ranker_factory or CVRanker)(
+        settings,
+        use_llm=job_settings.get('use_llm', True),
+        unified=job_settings.get('unified', True),
+        embedding_cache_path=(semantic_dir / 'embeddings.db') if semantic_dir else None,
+        progress_callback=progress,
+    )
+
+
+def evaluate_candidate_with_ranker(ranker, jd_path: Path, cv_path: Path, approved: dict,
+                                   *, resume_report=None, resume_candidate=None,
+                                   resume_key: str | None = None, assessment_as_of_date=None):
+    saved_candidates = {resume_key: resume_candidate} if resume_key and resume_candidate else None
+    response = ranker.run(
+        jd_path, [cv_path],
+        approved_jd=approved_draft(approved),
+        resume_report=resume_report,
+        resume_candidates=saved_candidates,
+        as_of_date=assessment_as_of_date,
+    )
+    candidate = response.candidates[0]
+    segments = ranker.source_ledgers.get(str(cv_path), [])
+    if not segments:
+        try:
+            from cv_ranker.documents import extract_text
+            from cv_ranker.segments import segment_resume
+            segments = segment_resume(extract_text(cv_path))
+        except Exception:
+            segments = []
+    key = ranker.source_keys.get(str(cv_path))
+    return (
+        response,
+        candidate,
+        [asdict(s) if hasattr(s, '__dataclass_fields__') else s for s in segments],
+        key,
+        dict(ranker.request_metrics),
+    )
+
+
 def evaluate_candidate(jd_path: Path, cv_path: Path, approved: dict, job_settings: dict,
                        *, progress=None, ranker_factory=None, resume_report=None, resume_candidate=None,
                        resume_key: str | None = None, semantic_dir: Path | None = None,
                        assessment_as_of_date=None):
-    from cv_ranker.pipeline import CVRanker
-    from cv_ranker.config import Settings
-    params = settings_params(job_settings)
-    settings=Settings(**params)
-    ranker=(ranker_factory or CVRanker)(settings,use_llm=job_settings.get('use_llm',True),
-               unified=job_settings.get('unified',True),
-               embedding_cache_path=(semantic_dir/'embeddings.db') if semantic_dir else None,
-               progress_callback=progress)
-    saved_candidates={resume_key:resume_candidate} if resume_key and resume_candidate else None
-    response=ranker.run(jd_path,[cv_path],approved_jd=approved_draft(approved),
-                       resume_report=resume_report,resume_candidates=saved_candidates,
-                       as_of_date=assessment_as_of_date)
-    candidate=response.candidates[0]
-    segments=ranker.source_ledgers.get(str(cv_path),[])
-    if not segments:
-        # Legacy/deterministic assessment may not populate the unified-only
-        # display ledger. Recreate ORIGINAL extracted source segments without
-        # evaluating or scoring them, so the read-only evidence viewer can
-        # identify the same candidate's physical quotations.
-        try:
-            from cv_ranker.documents import extract_text
-            from cv_ranker.segments import segment_resume
-            segments=segment_resume(extract_text(cv_path))
-        except Exception:
-            segments=[]  # Parser failure remains in canonical candidate state.
-    key=ranker.source_keys.get(str(cv_path))
-    return (response,candidate,
-        [asdict(s) if hasattr(s,'__dataclass_fields__') else s for s in segments],
-        key,dict(ranker.request_metrics))
+    ranker = create_ranker(job_settings, semantic_dir=semantic_dir, progress=progress, ranker_factory=ranker_factory)
+    return evaluate_candidate_with_ranker(
+        ranker, jd_path, cv_path, approved,
+        resume_report=resume_report,
+        resume_candidate=resume_candidate,
+        resume_key=resume_key,
+        assessment_as_of_date=assessment_as_of_date,
+    )
 
 
 def focused_review_candidate(
