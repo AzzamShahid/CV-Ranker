@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useState,useRef} from 'react';
 import {useNavigate} from 'react-router-dom';
-import {client} from '../api/client';
+import {client,downloadFileThroughBlob} from '../api/client';
 import {
   rowsToEditable,
   updateRowField,
@@ -62,13 +62,35 @@ export function DocumentsPage(){
           <input id={'upload-'+kind} type="file" accept=".txt,.md,.pdf,.docx" multiple={kind==='cv'}
             disabled={action.busy} onChange={e=>{void upload(kind,e.currentTarget.files);e.currentTarget.value=''}}/>
         </FormField></div></Panel>)}</div>
-     <Panel><h2>Workspace documents</h2>{data.documents.length? <div className="table-scroller">
-       <table><thead><tr><th scope="col">Original filename</th><th scope="col">Kind</th><th scope="col">Size</th>
-         <th scope="col">Source ID</th><th scope="col">Actions</th></tr></thead><tbody>
-         {data.documents.map(file=><tr key={file.id}><td><strong>{file.filename}</strong></td><td><Status value={file.kind.toUpperCase()}/></td>
-           <td>{(file.byte_size/1024).toFixed(1)} KB</td><td className="mono small">{file.id.slice(0,12)}</td>
-           <td><a className="btn small" href={`/api/v1/workspaces/${workspaceId}/documents/${file.id}/download`}>Original</a>
-           {' '}<Button size="small" kind="danger" disabled={action.busy} onClick={()=>remove(file)}>Delete</Button></td></tr>)}</tbody></table></div>:
+     <Panel><h2>Workspace documents</h2>{data.documents.length? <>
+       <div className="table-scroller desktop-table-scroller">
+         <table><thead><tr><th scope="col">Original filename</th><th scope="col">Kind</th><th scope="col">Size</th>
+           <th scope="col">Source ID</th><th scope="col" style={{ width: 180, textAlign: 'right' }}>Actions</th></tr></thead><tbody>
+           {data.documents.map(file=><tr key={file.id}><td><strong>{file.filename}</strong></td><td><Status value={file.kind.toUpperCase()}/></td>
+             <td>{(file.byte_size/1024).toFixed(1)} KB</td><td className="mono small">{file.id.slice(0,12)}</td>
+             <td style={{ textAlign: 'right' }}>
+               <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
+                 <Button size="small" onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/documents/${file.id}/download`, file.filename)}>Original</Button>
+                 <Button size="small" kind="danger" disabled={action.busy} onClick={()=>remove(file)}>Delete</Button>
+               </div>
+             </td></tr>)}</tbody></table></div>
+       <div className="mobile-doc-list">
+         {data.documents.map(file=><div key={file.id} className="mobile-doc-card">
+           <div className="mobile-doc-header">
+             <strong className="mobile-doc-name">{file.filename}</strong>
+             <Status value={file.kind.toUpperCase()}/>
+           </div>
+           <div className="mobile-doc-meta">
+             <span>{(file.byte_size/1024).toFixed(1)} KB</span>
+             <span className="mono small">{file.id.slice(0,12)}</span>
+           </div>
+           <div className="mobile-doc-actions">
+             <Button size="small" onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/documents/${file.id}/download`, file.filename)}>Original</Button>
+             <Button size="small" kind="danger" disabled={action.busy} onClick={()=>remove(file)}>Delete</Button>
+           </div>
+         </div>)}
+       </div>
+     </>:
           <Blank title="No uploaded files" description="Begin by providing a job description and one or more CVs."/>}</Panel>
   </>;
 }
@@ -230,7 +252,7 @@ export function JDPage(){
     <Feedback error={action.error??draftError} notice={action.notice}/>
     {isStaleDraft?<Message kind="warn">A newer JD revision was published while you were editing. Your unsaved edits are preserved locally; reload the server revision before another save. <Button onClick={forceReload}>Discard edits and load latest</Button></Message>:null}
     {dirty&&!isStaleDraft?<Message kind="warn">Unsaved JD review changes. Save a successor revision before navigating away.</Message>:null}
-    <Panel><h2>Source and extraction settings</h2><div className="grid cols3">
+    <Panel><h2>Source and extraction settings</h2><div className="jd-settings-grid">
      <FormField id="jd-source" label="Job description"><select id="jd-source" value={activeJD} onChange={e=>setSelectedJD(e.target.value)}>
        <option value="">Choose uploaded JD</option>{jds.map(d=><option key={d.id} value={d.id}>{d.filename}</option>)}</select></FormField>
      <FormField id="jd-model" label="Provider"><select id="jd-model" value={provider} onChange={e=>setProvider(e.target.value as RunSettings['provider'])}>
@@ -239,13 +261,13 @@ export function JDPage(){
         onChange={e=>setYake(Number(e.target.value))}/></FormField>
     </div><label className="row"><input type="checkbox" checked={llm} onChange={e=>setLLM(e.target.checked)}/>
         Enable LLM-based JD extraction</label>
-    <div className="toolbar" style={{marginTop:14}}><Button kind="primary" disabled={!activeJD||action.busy} onClick={start}>Extract JD in worker</Button>
+    <div className="toolbar" style={{marginTop:14}}><Button kind="primary" disabled={!activeJD||action.busy} onClick={start}>{action.busy ? 'Extracting in worker…' : 'Extract JD in worker'}</Button>
       <Button onClick={()=>{startDistinctIntent(workspaceId,'jd_extract');action.setNotice('A separate extraction intent has been created. Click Extract to submit.') }}>
         New independent extraction</Button>
       <ActionLink to={workspacePath(workspaceId,'uploads')}>Upload additional JD</ActionLink></div></Panel>
     {data.draft?<Panel className="review-panel"><div className="card-header"><h2>Review requirement meaning</h2><Status value={'Draft '+data.draft.revision}/></div>
      <p>Required, Preferred and unresolved priorities must reflect employer wording. Experience and education restrictions and compound AND/OR obligations stay source-bound.</p>
-     {draftRows.map((row,index)=><div className="why" key={row._clientKey}>
+     {draftRows.map((row,index)=><div className="jd-criterion-card why" key={row._clientKey}>
        <div className="card-header"><strong>{row.ID||'NEW'} · Requirement {index+1}</strong><Status value={row.Priority}/></div>
        <div className="stack" style={{gap: 12}}>
          <FormField id={`req-${row._clientKey}`} label="Requirement text">
@@ -269,7 +291,7 @@ export function JDPage(){
            <textarea id={`source-${row._clientKey}`} rows={2} style={{minHeight: 54}} value={row['JD source']} onChange={e=>modifyField(row._clientKey,'JD source',e.target.value)}/>
          </FormField>
        </div>
-        <details><summary>Approved compound conditions and qualification constraints</summary>
+       <details className="jd-criterion-compound"><summary>Approved compound conditions and qualification constraints</summary>
          <div className="grid cols2"><FormField id={`mandatory-${row._clientKey}`} label="Mandatory JD parts ( | separated)">
           <textarea id={`mandatory-${row._clientKey}`} value={row['Mandatory JD parts']??''}
             onChange={e=>modifyField(row._clientKey,'Mandatory JD parts',e.target.value)}/></FormField>
@@ -284,7 +306,7 @@ export function JDPage(){
             {row.yearError?<p className="small" style={{color:'var(--color-danger, #ef4444)',marginTop:4}}>{row.yearError}</p>:null}
             <strong>Degree level / field</strong><p>{row['Degree level']||'—'} · {row['Field of study']||'—'}</p></div>
          </div></details>
-         <div className="toolbar" style={{marginTop:8}}>
+         <div className="jd-criterion-actions">
            <Button size="small" kind="danger" disabled={draftRows.length<=1} onClick={()=>removeCriterion(row._clientKey)}>Remove criterion</Button>
            <Button size="small" disabled={index===0} onClick={()=>moveCriterion(index,index-1)}><ArrowUpIcon size={13} style={{marginRight:4}} />Move up</Button>
            <Button size="small" disabled={index===draftRows.length-1} onClick={()=>moveCriterion(index,index+1)}><ArrowDownIcon size={13} style={{marginRight:4}} />Move down</Button>
@@ -296,7 +318,7 @@ export function JDPage(){
        <Button kind="primary" disabled={action.busy||draftRows.length===0||isStaleDraft||Boolean(dirty&&data.approved?.draft_id===data.draft.id)} onClick={()=>save(true)}>Approve and freeze JD</Button>
        </div>
     </Panel>:<div style={{marginTop:18}}><Blank title="No extracted JD draft" description="Choose a source, then use the worker to extract employer requirements."/></div>}
-    {data.approved?<Message kind="success">Approved revision {data.approved.revision}: {data.approved.body.requirements.length} frozen criteria.
+    {data.approved?<Message kind="success" style={{ marginTop: 20 }}>Approved revision {data.approved.revision}: {data.approved.body.requirements.length} frozen criteria.
       Existing jobs retain the revision they started with.</Message>:null}
   </>;
 }
@@ -402,15 +424,17 @@ export function WeightEditor({
         <input id="weight-required" type="number" min={0} max={100} step={1} value={draft.jd_required_share}
           onChange={e=>change('jd_required_share',Number(e.target.value))}/></FormField>:null}</div></Panel>
      <Panel>
-       <div className="card-header">
-         <div>
-           <div className="eyebrow" style={{ marginBottom: 4 }}>Review & prioritize</div>
-           <h2 style={{ margin: '0 0 4px 0' }}>Step 5 · Edit individual JD allocations</h2>
-           <p className="small text-muted" style={{ margin: 0 }}>
-             Give individual requirements more or less influence within their category.
-           </p>
-         </div>
-       </div>
+       <details className="individual-allocations-accordion" open>
+         <summary style={{ cursor: 'pointer', listStyle: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
+           <div>
+             <div className="eyebrow" style={{ marginBottom: 4 }}>Detailed allocation</div>
+             <h2 style={{ margin: '0 0 4px 0' }}>Per-requirement allocation ({requirements.length} Criteria)</h2>
+             <p className="small text-muted" style={{ margin: 0 }}>
+               Give individual requirements more or less influence within their category.
+             </p>
+           </div>
+           <span className="badge small" style={{ marginLeft: 12 }}>Click to toggle</span>
+         </summary>
 
        <div style={{ marginTop: 12, padding: '12px 14px', background: 'var(--bg-soft)', borderRadius: 10, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
          Changing one share automatically rebalances the other items in its category. Items keep their reviewed shares of their category. In pooled mode, Required and Preferred share one Requirements pool; in weighted-split mode, their groups receive the selected allocation before item shares are normalized.
@@ -462,7 +486,7 @@ export function WeightEditor({
                          </div>
                        </div>
 
-                       <div className="allocation-item-stepper" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                       <div className="stepper-group">
                          <button
                            type="button"
                            className="stepper-btn"
@@ -521,23 +545,22 @@ export function WeightEditor({
            );
          })}
        </div>
+       </details>
      </Panel>
-     <div className="toolbar" style={{ marginTop: 24, marginBottom: 44, gap: 12 }}>
+      <div className="toolbar" style={{ marginTop: 24, marginBottom: 80, paddingBottom: 24, gap: 12 }}>
        <Button disabled={action.busy} onClick={even}>Reset to equal shares</Button>
        <Button kind="primary" disabled={action.busy||total!==100} onClick={save}>Save weight revision</Button>
        <ActionLink
          to={workspacePath(workspaceId,'run')}
+         kind="subtle"
          style={{
-           border: '1.5px solid var(--brand-green)',
-           color: 'var(--brand-green)',
-           background: 'transparent',
            fontWeight: 600,
            borderRadius: 8,
            padding: '9px 18px',
-           display: 'inline-flex',
-           alignItems: 'center',
            minHeight: 40,
-           textDecoration: 'none'
+           textDecoration: 'none',
+           display: 'inline-flex',
+           alignItems: 'center'
          }}
        >
          Proceed to assessment &rarr;
@@ -597,10 +620,9 @@ export function AssessmentPage(){
        <option value="ollama">Local Ollama</option><option value="openrouter">OpenRouter cloud</option></select></FormField>
       <details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:600,fontSize:13,color:'var(--accent)'}}>Engine and evaluation settings</summary>
         <div style={{marginTop:12,display:'grid',gap:12}}>
-          <label className="row"><input type="checkbox" checked={config.use_llm} onChange={e=>setConfig(v=>({...v,use_llm:e.target.checked,unified:e.target.checked&&v.unified}))}/>
-            Enable AI evaluation</label>
-          <label className="row"><input type="checkbox" checked={config.unified}
-            disabled={!config.use_llm} onChange={e=>setConfig(v=>({...v,unified:e.target.checked}))}/>Unified assessment mode</label>
+          <div className="status-pill success" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 8, fontSize: 12.5, fontWeight: 600, width: 'fit-content' }}>
+            <span style={{ color: 'var(--brand-green)' }}>✓</span> AI Unified Assessment (Protocol 58 Active)
+          </div>
           <FormField id="run-yake" label="YAKE candidate-phrase limit"><input type="number" id="run-yake" min={1} max={150}
             value={config.yake_top_k} onChange={e=>setConfig(v=>({...v,yake_top_k:Number(e.target.value)}))}/></FormField>
           {config.provider==='openrouter'&&config.use_llm?<>
@@ -622,9 +644,9 @@ export function AssessmentPage(){
       </details>
     </Panel><Panel><h2>Submission summary</h2><div className="step"><strong>Approved JD revision</strong><Status value={data.approved?String(data.approved.revision):'Not approved'}/></div>
        <div className="step"><strong>Candidate files</strong>{selected.length}</div>
-       <div className="toolbar" style={{ marginTop: 18, marginBottom: 14, gap: 12 }}>
-         <Button kind="primary" disabled={action.busy||selected.length===0||!data.approved} onClick={start}>Start assessment</Button>
-         <Button disabled={action.busy} onClick={()=>{startDistinctIntent(workspaceId,'assess');action.setNotice('A new independent run has been authorized; submit again to create it.')}}>Create separate run with same inputs</Button>
+       <div className="stack" style={{ marginTop: 18, marginBottom: 14, gap: 10 }}>
+         <Button kind="primary" style={{ width: '100%', justifyContent: 'center' }} disabled={action.busy||selected.length===0||!data.approved} onClick={start}>{action.busy ? 'Starting assessment…' : 'Start assessment'}</Button>
+         <Button style={{ width: '100%', justifyContent: 'center', whiteSpace: 'normal', textAlign: 'center' }} disabled={action.busy} onClick={()=>{startDistinctIntent(workspaceId,'assess');action.setNotice('A new independent run has been authorized; submit again to create it.')}}>New independent run</Button>
        </div>
        <p className="help" style={{ marginTop: 12, lineHeight: 1.5 }}>The same submission intent always reopens its existing job, including after a lost response or browser restart. Explicitly create a separate run to reassess identical inputs. Refresh, theme and progress never start assessment calls.</p>
     </Panel></div></div>

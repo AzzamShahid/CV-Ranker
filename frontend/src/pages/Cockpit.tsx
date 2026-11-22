@@ -1,6 +1,6 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import type {MouseEvent} from 'react';
-import {client} from '../api/client';
+import {client,downloadFileThroughBlob} from '../api/client';
 import type {JDRow,Job,JobUsage,RunSettings,WeightInput} from '../api/client';
 import {
   createEditableRow,
@@ -48,8 +48,9 @@ export function CockpitPage(){
 
   // Active Job resolution: running/queued assessment job first, else latest assessment job
   const runningJob = data.jobs.find(j => j.kind === 'assess' && (j.state === 'running' || j.state === 'queued'));
+  const runningJDJob = data.jobs.find(j => j.kind === 'jd_extract' && (j.state === 'running' || j.state === 'queued'));
   const latestAssessJob = data.jobs.find(j => j.kind === 'assess');
-  const defaultJobId = runningJob?.id ?? latestAssessJob?.id ?? null;
+  const defaultJobId = runningJob?.id ?? runningJDJob?.id ?? latestAssessJob?.id ?? null;
   const [selectedJobId, setSelectedJobId] = useState<string | null>(defaultJobId);
   const activeJobId = selectedJobId ?? defaultJobId;
 
@@ -177,6 +178,9 @@ export function CockpitPage(){
         if (mounted) {
           setObservedJob(prev => newerSnapshot(prev, j));
           void rankingsRefreshRef.current();
+          if (typeof j.state === 'string' && isTerminalJob(j.state)) {
+            void refresh();
+          }
         }
       } catch {
         /* Polling network blip handled by reconnection backoff */
@@ -209,7 +213,7 @@ export function CockpitPage(){
               lastSeq = rec.sequence;
               scheduleRefresh();
               if (typeof rec.state === 'string' && isTerminalJob(rec.state)) {
-                stopped = true; void fetchAuthoritative(); clean();
+                stopped = true; void fetchAuthoritative(); void refresh(); clean();
               }
             }
           } catch { scheduleRefresh(); }
@@ -222,7 +226,9 @@ export function CockpitPage(){
         lastSeq = newer;
         scheduleRefresh();
         if (['completed', 'completed_with_errors', 'failed', 'cancelled'].includes(msg.type)) {
-          void fetchAuthoritative(); stopped = true; clean();
+          void fetchAuthoritative();
+          void refresh();
+          stopped = true; clean();
         }
       };
 
@@ -248,6 +254,15 @@ export function CockpitPage(){
 
     return () => { mounted = false; stopped = true; clean(); };
   }, [workspaceId, activeJobId, obsEpoch]);
+
+  // Periodic workspace data refresh while extraction or assessment jobs are active
+  useEffect(() => {
+    if (!runningJDJob && !runningJob) return;
+    const interval = window.setInterval(() => {
+      void refresh();
+    }, 2500);
+    return () => window.clearInterval(interval);
+  }, [Boolean(runningJDJob), Boolean(runningJob), refresh]);
 
   // Keyboard shortcut: Escape closes candidate drawer
   useEffect(() => {
@@ -339,7 +354,37 @@ export function CockpitPage(){
     }
   });
 
-  // Weights Actions
+  // Weights Actions & Per-Requirement Allocations
+  const approvedRequirements = data.approved?.body.requirements ?? [];
+  const byCategory = useMemo(() => {
+    const map = { experience: [] as typeof approvedRequirements, education: [] as typeof approvedRequirements, jd: [] as typeof approvedRequirements };
+    for (const r of approvedRequirements) {
+      const rawKind = ((r as { kind?: string; type?: string }).kind ?? (r as { kind?: string; type?: string }).type ?? '').toLowerCase();
+      if (rawKind === 'experience') map.experience.push(r);
+      else if (rawKind === 'education') map.education.push(r);
+      else map.jd.push(r);
+    }
+    return map;
+  }, [approvedRequirements]);
+
+  const calcPotential = (cat: 'experience' | 'education' | 'jd', share: number) => {
+    if (!weightDraft) return 0;
+    const catWeight = weightDraft[cat];
+    const totalCat = weightDraft.experience + weightDraft.education + weightDraft.jd;
+    if (totalCat <= 0) return 0;
+    return (100.0 * catWeight / totalCat) * (share / 100.0);
+  };
+
+  const handleRebalanceReq = async (reqId: string, val: number) => {
+    if (!weightDraft) return;
+    try {
+      const shares = await client.rebalance(workspaceId, reqId, val, weightDraft.requirement_shares_percent_of_category);
+      setWeightDraft(w => w ? ({ ...w, requirement_shares_percent_of_category: shares }) : null);
+    } catch {
+      // Revert if API rebalance fails
+    }
+  };
+
   const totalWeight = weightDraft ? weightDraft.experience + weightDraft.education + weightDraft.jd : 100;
   const handleSaveWeights = () => void action.run(async () => {
     if (!currentWeights || !weightDraft) return;
@@ -386,10 +431,7 @@ export function CockpitPage(){
         throw new Error('Result or weight revision changed. Refresh rankings before export.');
       }
       const exp = await client.export(workspaceId, observedJob.id, latest.result_revision, data.weights.revision);
-      const a = document.createElement('a');
-      a.href = `/api/v1/workspaces/${workspaceId}/exports/${exp.id}/download`;
-      a.download = 'Reliance_Weaving_Mills_Assessment.zip';
-      document.body.append(a); a.click(); a.remove();
+      await downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/exports/${exp.id}/download`, `Reliance_Weaving_Mills_Assessment_${exp.id.slice(0, 8)}.zip`);
       setExportNotice('Export archive generated and downloaded.');
     } catch (e: unknown) {
       action.run(async () => { throw e instanceof Error ? e : new Error('Export failed'); });
@@ -439,7 +481,11 @@ export function CockpitPage(){
                 <span className="mono small text-muted"> #{activeJob.id.slice(0, 10)}</span>
               </span>
               <Status value={activeJob.state} />
-              <span className="small text-muted">{activeJob.progress} of {activeJob.total} candidates committed</span>
+              <span className="small text-muted">
+                {activeJob.kind === 'jd_extract'
+                  ? (activeJob.state === 'completed' ? 'JD extraction complete' : 'Extracting JD criteria in worker…')
+                  : `${activeJob.progress} of ${activeJob.total} candidates evaluated`}
+              </span>
               {!observationOnline ? <span className="badge warning">Reconnecting stream...</span> : null}
             </div>
 
@@ -490,14 +536,14 @@ export function CockpitPage(){
               <span className={`status-pill ${jds.length ? 'done' : 'pending'}`}>
                 {jds.length ? `✓ ${jds.length} JD Uploaded` : '1. Intake Needed'}
               </span>
-              <span className={`status-pill ${data.approved ? 'done' : 'pending'}`}>
-                {data.approved ? `✓ Criteria Approved (Rev ${data.approved.revision})` : '2. Criteria Pending'}
+              <span className={`status-pill ${data.approved ? 'done' : data.draft ? 'warning' : 'pending'}`}>
+                {data.approved ? `✓ Criteria Approved (Rev ${data.approved.revision})` : data.draft ? '2. Review Draft Criteria' : runningJDJob ? '2. Extracting Criteria…' : '2. Criteria Pending'}
               </span>
-              <span className={`status-pill ${totalWeight === 100 ? 'done' : 'warning'}`}>
-                {totalWeight === 100 ? `✓ Weights Set (${totalWeight}%)` : `Weights ${totalWeight}%`}
+              <span className={`status-pill ${!data.approved ? 'pending' : totalWeight === 100 ? 'done' : 'warning'}`}>
+                {!data.approved ? '3. Weights Pending (Approve JD First)' : totalWeight === 100 ? `✓ Weights Set (${totalWeight}%)` : `Weights ${totalWeight}% (Need 100%)`}
               </span>
-              <span className={`status-pill ${cvs.length ? 'done' : 'pending'}`}>
-                {cvs.length ? `✓ ${cvs.length} CVs Staged` : 'No CVs'}
+              <span className={`status-pill ${!data.approved || cvs.length === 0 ? 'pending' : runningJob ? 'warning' : 'done'}`}>
+                {!data.approved ? '4. Assessment Locked' : runningJob ? `Assessment Running (#${runningJob.id.slice(0, 8)})` : cvs.length ? `✓ ${cvs.length} CVs Staged` : '4. Upload CVs'}
               </span>
             </div>
           </div>
@@ -537,7 +583,7 @@ export function CockpitPage(){
               >
                 <span className="step-badge">2</span>
                 <span className="step-title">JD Criteria Review</span>
-                <span className="step-sub">{data.approved ? 'Approved & Frozen' : data.draft ? 'Draft Ready' : 'Pending Intake'}</span>
+                <span className="step-sub">{data.approved ? `Approved (Rev ${data.approved.revision})` : data.draft ? `Draft Rev ${data.draft.revision}` : runningJDJob ? 'Extracting in Worker…' : 'Pending Intake'}</span>
               </button>
               <button
                 type="button"
@@ -546,7 +592,7 @@ export function CockpitPage(){
               >
                 <span className="step-badge">3</span>
                 <span className="step-title">Scoring Weights</span>
-                <span className="step-sub">Sum: {totalWeight}%</span>
+                <span className="step-sub">{data.approved ? `Sum: ${totalWeight}%` : 'Approve JD First'}</span>
               </button>
               <button
                 type="button"
@@ -555,7 +601,7 @@ export function CockpitPage(){
               >
                 <span className="step-badge">4</span>
                 <span className="step-title">Launch Assessment</span>
-                <span className="step-sub">{data.approved && cvs.length ? 'Ready to Run' : 'Needs Setup'}</span>
+                <span className="step-sub">{runningJob ? 'Assessment Running' : data.approved && cvs.length ? 'Ready to Run' : 'Needs Setup'}</span>
               </button>
             </div>
 
@@ -594,10 +640,10 @@ export function CockpitPage(){
                       <Button
                         size="small"
                         kind="primary"
-                        disabled={!activeJDId || action.busy}
+                        disabled={!activeJDId || action.busy || Boolean(runningJDJob)}
                         onClick={handleExtractJD}
                       >
-                        <PlayIcon size={13} style={{ marginRight: 6 }} />Extract Criteria with Worker
+                        <PlayIcon size={13} style={{ marginRight: 6 }} />{runningJDJob ? 'Extraction in progress in worker…' : 'Extract Criteria with Worker'}
                       </Button>
                     </div>
                   </Panel>
@@ -652,7 +698,20 @@ export function CockpitPage(){
                   ) : null}
                 </div>
 
-                {!data.draft ? (
+                {runningJDJob ? (
+                  <Panel style={{ textAlign: 'center', padding: '36px 20px' }}>
+                    <div className="icon-pulse" style={{ display: 'inline-flex', padding: 12, borderRadius: '50%', background: 'var(--accent-soft)', marginBottom: 14 }}>
+                      <PlayIcon size={24} style={{ color: 'var(--brand-green)' }} />
+                    </div>
+                    <h3 style={{ marginBottom: 6 }}>JD Criteria Extraction in Progress</h3>
+                    <p className="text-secondary" style={{ maxWidth: 540, margin: '0 auto 16px', fontSize: 13.5, lineHeight: 1.5 }}>
+                      Python worker is actively extracting employer obligations, classifying requirement priorities, and anchoring exact source quotations. The criteria review editor will open automatically upon completion.
+                    </p>
+                    <div className="status-pill warning" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 12px' }}>
+                      <span className="mono">Job #{runningJDJob.id.slice(0, 8)}</span> · <span style={{ textTransform: 'capitalize' }}>{runningJDJob.state}</span>
+                    </div>
+                  </Panel>
+                ) : !data.draft ? (
                   <Panel>
                     <Blank title="JD Not Extracted" description="Select an uploaded JD in Step 1 and extract criteria in worker." />
                     <div className="grid cols2" style={{ marginTop: 12 }}>
@@ -685,8 +744,8 @@ export function CockpitPage(){
                       />
                       <span>Enable AI-guided extraction</span>
                     </label>
-                    <Button kind="primary" style={{ marginTop: 12, width: '100%' }} disabled={!activeJDId || action.busy} onClick={handleExtractJD}>
-                      Extract JD with Worker
+                    <Button kind="primary" style={{ marginTop: 12, width: '100%' }} disabled={!activeJDId || action.busy || Boolean(runningJDJob)} onClick={handleExtractJD}>
+                      {runningJDJob ? 'Extraction in progress in worker…' : 'Extract JD with Worker'}
                     </Button>
                   </Panel>
                 ) : (
@@ -863,6 +922,118 @@ export function CockpitPage(){
                         Category weights must sum to 100% (currently {totalWeight}%).
                       </p>
                     ) : null}
+
+                    {approvedRequirements.length > 0 ? (
+                      <details className="individual-allocations-accordion" style={{ marginTop: 20, borderTop: '1px solid var(--border-soft)', paddingTop: 14 }}>
+                        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13.5, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <ChevronDownIcon size={14} />
+                          Edit individual JD allocations ({approvedRequirements.length} Criteria)
+                        </summary>
+                        <p className="small text-muted" style={{ marginTop: 8, marginBottom: 14 }}>
+                          Fine-tune individual requirement influence within each category. Adjusting one share rebalances peers in that category automatically.
+                        </p>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                          {(['experience', 'education', 'jd'] as const).map(cat => {
+                            const entries = byCategory[cat];
+                            if (!entries.length) return null;
+                            const catLabel = cat === 'jd' ? 'Other JD Criteria' : cat.charAt(0).toUpperCase() + cat.slice(1);
+                            return (
+                              <div key={cat} style={{ background: 'var(--bg-soft)', padding: '12px 14px', borderRadius: 10 }}>
+                                <div style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 8 }}>
+                                  {catLabel} · {entries.length} requirement(s) · {weightDraft[cat]}% Category Weight
+                                </div>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                  {entries.map((req: typeof approvedRequirements[number]) => {
+                                    const defaultShare = Number((100.0 / entries.length).toFixed(2));
+                                    const currentShare = weightDraft.requirement_shares_percent_of_category?.[req.requirement_id] ?? defaultShare;
+                                    const potential = calcPotential(cat, currentShare);
+                                    return (
+                                      <div
+                                        key={req.requirement_id}
+                                        style={{
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'space-between',
+                                          gap: 12,
+                                          padding: '10px 12px',
+                                          background: 'var(--surface)',
+                                          borderRadius: 8,
+                                          border: '1px solid var(--border-soft)'
+                                        }}
+                                      >
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.4 }}>
+                                            <span className="mono" style={{ color: 'var(--text-muted)', marginRight: 6 }}>{req.requirement_id}</span>
+                                            <span>{req.name}</span>
+                                            <span className="badge small" style={{ marginLeft: 8 }}>
+                                              {req.priority.charAt(0).toUpperCase() + req.priority.slice(1)}
+                                            </span>
+                                          </div>
+                                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--accent)', marginTop: 3 }}>
+                                            Possible overall score: {potential.toFixed(2)} / 100 points
+                                          </div>
+                                        </div>
+
+                                        <div className="stepper-group">
+                                          <button
+                                            type="button"
+                                            className="stepper-btn"
+                                            disabled={action.busy || entries.length === 1}
+                                            onClick={() => {
+                                              const nextVal = Math.max(0, Math.round((currentShare - 1) * 100) / 100);
+                                              void handleRebalanceReq(req.requirement_id, nextVal);
+                                            }}
+                                            aria-label="Decrease share"
+                                          >
+                                            −
+                                          </button>
+                                          <input
+                                            type="number"
+                                            className="stepper-input mono"
+                                            min={0}
+                                            max={100}
+                                            step={0.01}
+                                            value={Number(currentShare.toFixed(2))}
+                                            onChange={e => {
+                                              const val = Number(e.target.value);
+                                              setWeightDraft(w => w ? ({
+                                                ...w,
+                                                requirement_shares_percent_of_category: {
+                                                  ...w.requirement_shares_percent_of_category,
+                                                  [req.requirement_id]: val,
+                                                },
+                                              }) : null);
+                                            }}
+                                            onBlur={e => {
+                                              const val = Number(e.target.value);
+                                              if (Number.isFinite(val)) {
+                                                void handleRebalanceReq(req.requirement_id, val);
+                                              }
+                                            }}
+                                          />
+                                          <button
+                                            type="button"
+                                            className="stepper-btn"
+                                            disabled={action.busy || entries.length === 1}
+                                            onClick={() => {
+                                              const nextVal = Math.min(100, Math.round((currentShare + 1) * 100) / 100);
+                                              void handleRebalanceReq(req.requirement_id, nextVal);
+                                            }}
+                                            aria-label="Increase share"
+                                          >
+                                            +
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </details>
+                    ) : null}
                   </Panel>
                 ) : (
                   <Blank title="Weights Unavailable" description="Approve a JD first in Step 2 to configure scoring weights." />
@@ -906,11 +1077,16 @@ export function CockpitPage(){
                     <Button
                       kind="primary"
                       style={{ width: '100%' }}
-                      disabled={!data.approved || cvs.length === 0 || action.busy}
+                      disabled={!data.approved || cvs.length === 0 || action.busy || Boolean(runningJob)}
                       onClick={handleStartAssessment}
                     >
-                      <PlayIcon size={14} style={{ marginRight: 6 }} />Start Assessment ({cvs.length} Staged CVs)
+                      <PlayIcon size={14} style={{ marginRight: 6 }} />{runningJob ? `Assessment #${runningJob.id.slice(0, 8)} in progress…` : `Start Assessment (${cvs.length} Staged CVs)`}
                     </Button>
+                    {runningJob ? (
+                      <p className="small text-muted" style={{ textAlign: 'center', marginTop: 8 }}>
+                        An assessment job is currently executing in the background worker. Results will populate automatically upon completion.
+                      </p>
+                    ) : null}
                   </div>
                 </Panel>
               </div>
@@ -982,71 +1158,121 @@ export function CockpitPage(){
         <Panel className="table-panel">
 
           {rankings.rows.length ? (
-            <div className="table-scroller">
-              <table className="cockpit-table">
-                <thead>
-                  <tr>
-                    <th scope="col" style={{ width: 64 }}>Rank</th>
-                    <th scope="col">Candidate Name</th>
-                    <th scope="col" style={{ width: 140 }}>Score</th>
-                    <th scope="col" style={{ width: 90 }}>Required</th>
-                    <th scope="col" style={{ width: 90 }}>Preferred</th>
-                    <th scope="col" style={{ width: 110 }}>State</th>
-                    <th scope="col" style={{ width: 150 }}>Evidence & Scorecard</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rankings.rows.map(row => {
-                    const isSelected = selectedCandidateId === row.candidate_id;
-                    const scoreVal = row.weighted_score !== null ? row.weighted_score : null;
-                    return (
-                      <tr
-                        key={row.candidate_id}
-                        className={`cockpit-table-row ${isSelected ? 'row-selected' : ''}`}
-                        onClick={() => setSelectedCandidateId(row.candidate_id)}
-                      >
-                        <td className="mono font-bold">
+            <>
+              <div className="table-scroller desktop-table-scroller">
+                <table className="cockpit-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" style={{ width: 64 }}>Rank</th>
+                      <th scope="col">Candidate Name</th>
+                      <th scope="col" style={{ width: 140 }}>Score</th>
+                      <th scope="col" style={{ width: 90 }}>Required</th>
+                      <th scope="col" style={{ width: 90 }}>Preferred</th>
+                      <th scope="col" style={{ width: 110 }}>State</th>
+                      <th scope="col" style={{ width: 150 }}>Details & Why</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rankings.rows.map(row => {
+                      const isSelected = selectedCandidateId === row.candidate_id;
+                      const scoreVal = row.weighted_score !== null ? row.weighted_score : null;
+                      return (
+                        <tr
+                          key={row.candidate_id}
+                          className={`cockpit-table-row ${isSelected ? 'row-selected' : ''}`}
+                          onClick={() => setSelectedCandidateId(row.candidate_id)}
+                        >
+                          <td className="mono font-bold">
+                            {row.rank !== null ? `#${row.rank}` : '—'}
+                          </td>
+                          <td>
+                            <strong>{row.candidate}</strong>
+                            <span className="mono small text-muted block">{row.candidate_id.slice(0, 10)}</span>
+                          </td>
+                          <td>
+                            {scoreVal !== null ? (
+                              <div className="score-meter-wrap">
+                                <span className="score-text mono font-bold">{scoreVal.toFixed(1)}%</span>
+                                <div className="mini-progress-bar">
+                                  <div className="mini-progress-fill" style={{ width: `${Math.min(100, Math.max(0, scoreVal))}%` }} />
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="badge warning">Not ready</span>
+                            )}
+                          </td>
+                          <td className="mono">{row.required}</td>
+                          <td className="mono">{row.preferred}</td>
+                          <td><Status value={row.score_status} /></td>
+                          <td>
+                            <Button
+                              size="small"
+                              kind={isSelected ? 'primary' : 'subtle'}
+                              onClick={(e: MouseEvent<HTMLButtonElement>) => {
+                                e.stopPropagation();
+                                setSelectedCandidateId(row.candidate_id);
+                              }}
+                              title={`Inspect evidence & ranking rationale for ${row.candidate}`}
+                            >
+                              <DocumentIcon size={13} style={{ marginRight: 5 }} />
+                              Why & Details
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mobile-candidate-list">
+                {rankings.rows.map(row => {
+                  const isSelected = selectedCandidateId === row.candidate_id;
+                  const scoreVal = row.weighted_score !== null ? row.weighted_score : null;
+                  return (
+                    <div
+                      key={row.candidate_id}
+                      className={`mobile-candidate-card ${isSelected ? 'row-selected' : ''}`}
+                      onClick={() => setSelectedCandidateId(row.candidate_id)}
+                    >
+                      <div className="mobile-candidate-card-header">
+                        <div className="mobile-candidate-rank">
                           {row.rank !== null ? `#${row.rank}` : '—'}
-                        </td>
-                        <td>
+                        </div>
+                        <div className="mobile-candidate-name-col">
                           <strong>{row.candidate}</strong>
                           <span className="mono small text-muted block">{row.candidate_id.slice(0, 10)}</span>
-                        </td>
-                        <td>
+                        </div>
+                        <div className="mobile-candidate-score-col">
                           {scoreVal !== null ? (
-                            <div className="score-meter-wrap">
-                              <span className="score-text mono font-bold">{scoreVal.toFixed(1)}%</span>
-                              <div className="mini-progress-bar">
-                                <div className="mini-progress-fill" style={{ width: `${Math.min(100, Math.max(0, scoreVal))}%` }} />
-                              </div>
-                            </div>
+                            <span className="score-text mono font-bold">{scoreVal.toFixed(1)}%</span>
                           ) : (
-                            <span className="badge warning">Not ready</span>
+                            <span className="badge warning small">Pending</span>
                           )}
-                        </td>
-                        <td className="mono">{row.required}</td>
-                        <td className="mono">{row.preferred}</td>
-                        <td><Status value={row.score_status} /></td>
-                        <td>
-                          <Button
-                            size="small"
-                            kind={isSelected ? 'primary' : 'subtle'}
-                            onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                              e.stopPropagation();
-                              setSelectedCandidateId(row.candidate_id);
-                            }}
-                            title={`Inspect evidence for ${row.candidate}`}
-                          >
-                            <DocumentIcon size={13} style={{ marginRight: 5 }} />
-                            Inspect Evidence
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                      </div>
+                      <div className="mobile-candidate-meta">
+                        <span>Req: {row.required}</span>
+                        <span>Pref: {row.preferred}</span>
+                        <Status value={row.score_status} />
+                      </div>
+                      <div className="mobile-candidate-actions">
+                        <Button
+                          size="small"
+                          kind={isSelected ? 'primary' : 'subtle'}
+                          onClick={(e: MouseEvent<HTMLButtonElement>) => {
+                            e.stopPropagation();
+                            setSelectedCandidateId(row.candidate_id);
+                          }}
+                        >
+                          <DocumentIcon size={13} style={{ marginRight: 5 }} />
+                          Why & Details
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           ) : (
             <Blank
               title="No Candidate Rankings"
