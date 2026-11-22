@@ -124,10 +124,11 @@ def evaluate_candidate_with_ranker(ranker, jd_path: Path, cv_path: Path, approve
 
 
 def evaluate_candidate(jd_path: Path, cv_path: Path, approved: dict, job_settings: dict,
-                       *, progress=None, ranker_factory=None, resume_report=None, resume_candidate=None,
+                       *, ranker=None, progress=None, ranker_factory=None, resume_report=None, resume_candidate=None,
                        resume_key: str | None = None, semantic_dir: Path | None = None,
                        assessment_as_of_date=None):
-    ranker = create_ranker(job_settings, semantic_dir=semantic_dir, progress=progress, ranker_factory=ranker_factory)
+    if ranker is None:
+        ranker = create_ranker(job_settings, semantic_dir=semantic_dir, progress=progress, ranker_factory=ranker_factory)
     return evaluate_candidate_with_ranker(
         ranker, jd_path, cv_path, approved,
         resume_report=resume_report,

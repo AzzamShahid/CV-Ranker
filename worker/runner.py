@@ -80,9 +80,9 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                 if message:store.progress(job_id,worker_id,fence,message)
             if record['kind']=='jd_extract':
                 jd_path=store.document_path(ws,request['document_id'])
-                checkpoint('Extracting frozen JD')
+                checkpoint('Extracting JD criteria')
                 draft=engine_service.evaluate_jd(jd_path,request['settings'],progress=checkpoint,ranker_factory=ranker_factory)
-                checkpoint('Validating JD')
+                checkpoint('Validating JD criteria')
                 store.commit_extracted_jd(job_id,worker_id,fence,
                                           request['document_id'],draft.model_dump(mode='json'))
                 return
@@ -124,8 +124,13 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                    assessment_as_of_date=frozen_date.isoformat(),
                    jd_sha256=jd_source_sha256(text))
             committed_by_pos={r['position']:r for r in existing.values()}
+            ranker=engine_service.create_ranker(
+                request['settings'],
+                semantic_dir=store.root/'semantic',
+                progress=checkpoint,
+                ranker_factory=ranker_factory)
             for position,doc_id in enumerate(request['candidate_ids']):
-                checkpoint('Beginning candidate')
+                checkpoint(f'Evaluating candidate {position + 1} of {len(request["candidate_ids"])}')
                 # A completed item is immutable and not re-dispatched on Resume.
                 previous=existing.get(doc_id)
                 previous_candidate=None
@@ -147,10 +152,12 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                     resume_source=(current.model_copy(update={'candidates':[previous_candidate]})
                                    if previous_candidate is not None else None)
                     response,candidate,segments,key,metrics=engine_service.evaluate_candidate(
-                        jd_path,cv_path,approved,request['settings'],progress=checkpoint,
-                        ranker_factory=ranker_factory,resume_report=resume_source,
+                        jd_path,cv_path,approved,request['settings'],
+                        ranker=ranker,progress=checkpoint,
+                        resume_report=resume_source,
                         resume_candidate=previous_candidate,resume_key=source_key,
-                        semantic_dir=store.root/'semantic',assessment_as_of_date=frozen_date)
+                        semantic_dir=store.root/'semantic',
+                        assessment_as_of_date=frozen_date)
                 except (DocumentError,NotFound):
                     # An unreadable CV is an INPUT failure, never a candidate
                     # negative or an invented source. Commit it as incomplete
@@ -201,6 +208,8 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                        a.current_decision.failure.code=='provider_rate_limit'
                        for a in candidate.assessments):
                     delay=metrics.get('provider_retry_after_seconds')
+                    if delay is None and getattr(ranker, 'llm', None) is not None:
+                        delay=getattr(ranker.llm, 'last_retry_after_seconds', None)
                     # The engine's provider adapter reports this only after a
                     # real 429. Do not fabricate a cooldown or reinterpret
                     # network failures as rate limiting.
