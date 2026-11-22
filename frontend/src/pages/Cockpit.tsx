@@ -42,6 +42,11 @@ function defaultRunSettings(provider:string):RunSettings{
   return {provider:provider==='openrouter'?'openrouter':'ollama',use_llm:true,unified:true,yake_top_k:40};
 }
 
+function cleanReqTitle(id: string, name: string): string {
+  const pattern = new RegExp(`^${id}[:\\s-]*`, 'i');
+  return name.replace(pattern, '').trim();
+}
+
 export function CockpitPage(){
   const {workspaceId,data,settings,refresh}=useWorkspace();
   const action=useAction();
@@ -964,7 +969,7 @@ export function CockpitPage(){
                                         <div style={{ flex: 1, minWidth: 0 }}>
                                           <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.4 }}>
                                             <span className="mono" style={{ color: 'var(--text-muted)', marginRight: 6 }}>{req.requirement_id}</span>
-                                            <span>{req.name}</span>
+                                            <span>{cleanReqTitle(req.requirement_id, req.name)}</span>
                                             <span className="badge small" style={{ marginLeft: 8 }}>
                                               {req.priority.charAt(0).toUpperCase() + req.priority.slice(1)}
                                             </span>
