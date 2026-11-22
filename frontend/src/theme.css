@@ -1456,6 +1456,24 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}bu
 [data-theme="dark"] .hero-logo--dark{display:block}
 [data-theme="dark"] .hero-logo--light{display:none}
 .workspace-hero-meta{flex:1;min-width:0}
+@media(max-width: 768px) {
+  .workspace-hero-banner {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 16px !important;
+    padding: 16px 18px !important;
+  }
+  .workspace-hero-logo-wrap {
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    justify-content: center !important;
+  }
+  .hero-logo {
+    max-width: 220px !important;
+    height: auto !important;
+  }
+}
 
 /* Danger Panel */
 .danger-panel{border:1px solid rgba(220,38,38,0.35) !important;border-left:4px solid var(--danger) !important}

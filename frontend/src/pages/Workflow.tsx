@@ -317,9 +317,12 @@ export function JDPage(){
        <Button disabled={action.busy||draftRows.length===0||isStaleDraft} onClick={()=>save(false)}>Save new revision</Button>
        <Button kind="primary" disabled={action.busy||draftRows.length===0||isStaleDraft||Boolean(dirty&&data.approved?.draft_id===data.draft.id)} onClick={()=>save(true)}>Approve and freeze JD</Button>
        </div>
+       {data.approved ? (
+         <Message kind="success" style={{ marginTop: 14, marginBottom: 0 }}>
+           Approved revision {data.approved.revision}: {data.approved.body.requirements.length} frozen criteria. Existing jobs retain the revision they started with.
+         </Message>
+       ) : null}
     </Panel>:<div style={{marginTop:18}}><Blank title="No extracted JD draft" description="Choose a source, then use the worker to extract employer requirements."/></div>}
-    {data.approved?<Message kind="success" style={{ marginTop: 20 }}>Approved revision {data.approved.revision}: {data.approved.body.requirements.length} frozen criteria.
-      Existing jobs retain the revision they started with.</Message>:null}
   </>;
 }
 
