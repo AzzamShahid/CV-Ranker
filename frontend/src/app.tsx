@@ -8,7 +8,7 @@ import {ActionLink,Blank,Button,ErrorState,Loading,Panel,PageHeader,Status,FormF
 import {DocumentsPage,JDPage,WeightsPage,AssessmentPage} from './pages/Workflow';
 import {ProgressPage,RankingsPage,CandidatePage,ReportsPage} from './pages/Results';
 import {CockpitPage} from './pages/Cockpit';
-import {CockpitIcon, HistoryIcon, SettingsIcon, UploadIcon, DocumentIcon, SlidersIcon, PlayIcon, MenuIcon, PlusIcon, SunIcon, MoonIcon, MonitorIcon} from './components/icons';
+import {CockpitIcon, HistoryIcon, SettingsIcon, UploadIcon, DocumentIcon, SlidersIcon, PlayIcon, MenuIcon, CloseIcon, PlusIcon, SunIcon, MoonIcon, MonitorIcon} from './components/icons';
 import type {IconProps} from './components/icons';
 import './theme.css';
 
@@ -114,39 +114,76 @@ function SessionGate({children}:{children:ReactNode}){
   return <SettingsContext.Provider value={settings}>{children}</SettingsContext.Provider>;
 }
 
-function ShellHeader({title,workspaceId,activePage}:{title:string;workspaceId?:string;activePage?:string|null}){
-  const settings=useSettings();
-  const isCockpitActive=!activePage||['overview','run','jd','weights','uploads','rankings','candidate','progress'].includes(activePage);
-  return <header className="topbar"><div className="workspace-context">
-     <img className="emblem" src="/assets/brand/RWML-Logo-Small.svg" alt="" aria-hidden="true"/>
-     <div><b>{title||settings.organization_name}</b><span className="small">Reliance Weaving Mills AI · Recruitment Intelligence</span></div>
-    </div>
-    {workspaceId ? (
-      <nav className="topbar-tabs" aria-label="Main application tabs">
-        <Link
-          className={`topbar-tab-link ${isCockpitActive ? 'active' : ''}`}
-          to={workspacePath(workspaceId, 'overview')}
-        >
-          <CockpitIcon size={16} />
-          <span>Assessment Cockpit</span>
-        </Link>
-        <Link
-          className={`topbar-tab-link ${activePage === 'reports' ? 'active' : ''}`}
-          to={workspacePath(workspaceId, 'reports')}
-        >
-          <HistoryIcon size={16} />
-          <span>Assessment History</span>
-        </Link>
-        <Link
-          className={`topbar-tab-link ${activePage === 'settings' ? 'active' : ''}`}
-          to={workspacePath(workspaceId, 'settings')}
-        >
-          <SettingsIcon size={16} />
-          <span>System & Storage</span>
-        </Link>
-      </nav>
-    ) : null}
-    <div className="top-actions"><ThemePicker/><Link className="btn small" to="/">Workspaces</Link></div></header>;
+function ShellHeader({
+  title,
+  workspaceId,
+  activePage,
+  menuOpen,
+  onToggleMenu,
+}:{
+  title: string;
+  workspaceId?: string;
+  activePage?: string | null;
+  menuOpen?: boolean;
+  onToggleMenu?: () => void;
+}){
+  const settings = useSettings();
+  const isCockpitActive = !activePage || ['overview','run','jd','weights','uploads','rankings','candidate','progress'].includes(activePage);
+  return (
+    <header className="topbar">
+      <div className="topbar-main-row">
+        <div className="workspace-context">
+          {onToggleMenu ? (
+            <button
+              className="btn small menu-btn"
+              type="button"
+              aria-expanded={menuOpen}
+              aria-controls="workspace-mobile-menu"
+              aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              onClick={onToggleMenu}
+            >
+              {menuOpen ? <CloseIcon size={16} /> : <MenuIcon size={16} />}
+              <span className="menu-btn-text">Menu</span>
+            </button>
+          ) : null}
+          <img className="emblem" src="/assets/brand/RWML-Logo-Small.svg" alt="" aria-hidden="true"/>
+          <div className="topbar-title-wrap">
+            <b>{title || settings.organization_name}</b>
+            <span className="small topbar-subtext">Reliance Weaving Mills AI · Recruitment Intelligence</span>
+          </div>
+        </div>
+        <div className="top-actions">
+          <ThemePicker />
+          <Link className="btn small workspaces-btn" to="/">Workspaces</Link>
+        </div>
+      </div>
+      {workspaceId ? (
+        <nav className="topbar-tabs" aria-label="Main application tabs">
+          <Link
+            className={`topbar-tab-link ${isCockpitActive ? 'active' : ''}`}
+            to={workspacePath(workspaceId, 'overview')}
+          >
+            <CockpitIcon size={16} />
+            <span>Assessment Cockpit</span>
+          </Link>
+          <Link
+            className={`topbar-tab-link ${activePage === 'reports' ? 'active' : ''}`}
+            to={workspacePath(workspaceId, 'reports')}
+          >
+            <HistoryIcon size={16} />
+            <span>Assessment History</span>
+          </Link>
+          <Link
+            className={`topbar-tab-link ${activePage === 'settings' ? 'active' : ''}`}
+            to={workspacePath(workspaceId, 'settings')}
+          >
+            <SettingsIcon size={16} />
+            <span>System & Storage</span>
+          </Link>
+        </nav>
+      ) : null}
+    </header>
+  );
 }
 
 const NAV_ICONS: Record<string, React.FC<IconProps>> = {
@@ -174,34 +211,92 @@ function WorkspaceFrameContent({workspaceId,settings}:{workspaceId:string;settin
     setPrevPath(location.pathname);
     setMenuOpen(false);
   }
+
+  // Keyboard shortcut: Escape closes the mobile sidebar
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
+
   const current=parseWorkspaceRoute(location.pathname);
   const activePage=current.kind==='workspace'?current.page:null;
-  return <div className="app"><aside id="workspace-mobile-menu" className={'sidebar '+(menuOpen?'open':'')} aria-label="Primary navigation">
-     <div className="brand">
-       <div className="brand-logo-wrap">
-         <img className="logo logo--light" src="/assets/brand/RWML-Logo.svg" alt={settings.organization_name}/>
-         <img className="logo logo--dark" src="/assets/brand/RWML-Logo-Dark.svg" alt="" aria-hidden="true"/>
-       </div>
-       <div className="brand-note">Reliance Weaving Mills Ltd. · Recruitment Intelligence</div></div>
-     <nav className="nav" aria-label="Workspace pages"><div className="nav-label">Workspace</div>
-       {NAV_ITEMS.map(item=>{
-         const IconComp=NAV_ICONS[item.page];
-         return <Link className={activePage===item.page?'active':''} key={item.page}
-           aria-current={activePage===item.page?'page':undefined} to={workspacePath(workspaceId,item.page)}>
-           {IconComp ? <IconComp size={18} className="symbol-icon" /> : <span className="symbol" aria-hidden="true">{item.symbol}</span>}
-           <span>{item.label}</span>
-         </Link>;
-       })}
-     </nav><div className="sidefooter"><strong>Local operator installation</strong>
-       <p>CV evidence is processed by the separate Python worker, never by your browser.</p>
-       <span className="mono small">Protocol {settings.protocol}</span></div>
-    </aside><main className="main"><ShellHeader title={ctx.data.workspace?.title??''} workspaceId={workspaceId} activePage={activePage}/>
-       <div className="body"><button className="btn small menu-btn" type="button"
-          aria-expanded={menuOpen} aria-controls="workspace-mobile-menu" onClick={()=>setMenuOpen(v=>!v)}>
-          <MenuIcon size={14} style={{marginRight:6}} />Menu</button>
-         {ctx.error?<ErrorState error={ctx.error} retry={()=>{void ctx.refresh()}}/>:ctx.loading&&!ctx.data.workspace?<Loading/>:
-          <Outlet context={ctx}/>}</div>
-    </main></div>;
+
+  return (
+    <div className="app">
+      {/* Mobile Backdrop Overlay */}
+      {menuOpen ? (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMenuOpen(false)}
+        />
+      ) : null}
+
+      <aside id="workspace-mobile-menu" className={'sidebar '+(menuOpen?'open':'')} aria-label="Primary navigation">
+        <div className="brand">
+          <div className="brand-logo-wrap">
+            <img className="logo logo--light" src="/assets/brand/RWML-Logo.svg" alt={settings.organization_name}/>
+            <img className="logo logo--dark" src="/assets/brand/RWML-Logo-Dark.svg" alt="" aria-hidden="true"/>
+            <button
+              type="button"
+              className="sidebar-close-btn"
+              aria-label="Close navigation menu"
+              onClick={() => setMenuOpen(false)}
+            >
+              <CloseIcon size={18} />
+            </button>
+          </div>
+          <div className="brand-note">Reliance Weaving Mills Ltd. · Recruitment Intelligence</div>
+        </div>
+        <nav className="nav" aria-label="Workspace pages">
+          <div className="nav-label">Workspace</div>
+          {NAV_ITEMS.map(item=>{
+            const IconComp=NAV_ICONS[item.page];
+            return (
+              <Link
+                className={activePage===item.page?'active':''}
+                key={item.page}
+                aria-current={activePage===item.page?'page':undefined}
+                to={workspacePath(workspaceId,item.page)}
+                onClick={() => setMenuOpen(false)}
+              >
+                {IconComp ? <IconComp size={18} className="symbol-icon" /> : <span className="symbol" aria-hidden="true">{item.symbol}</span>}
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="sidefooter">
+          <strong>Local operator installation</strong>
+          <p>CV evidence is processed by the separate Python worker, never by your browser.</p>
+          <span className="mono small">Protocol {settings.protocol}</span>
+        </div>
+      </aside>
+
+      <main className="main">
+        <ShellHeader
+          title={ctx.data.workspace?.title??''}
+          workspaceId={workspaceId}
+          activePage={activePage}
+          menuOpen={menuOpen}
+          onToggleMenu={() => setMenuOpen(v => !v)}
+        />
+        <div className="body">
+          {ctx.error ? (
+            <ErrorState error={ctx.error} retry={() => { void ctx.refresh(); }} />
+          ) : ctx.loading && !ctx.data.workspace ? (
+            <Loading />
+          ) : (
+            <Outlet context={ctx} />
+          )}
+        </div>
+      </main>
+    </div>
+  );
 }
 
 function WorkspacesHome(){
