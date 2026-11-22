@@ -223,6 +223,23 @@ async function request(path:string,options: {method?:'GET'|'POST'|'PUT'|'DELETE'
   }
   return raw;
 }
+
+export async function downloadFileThroughBlob(url: string, filename: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const res = await fetch(url, { headers, credentials: 'same-origin', cache: 'no-store' });
+  if (!res.ok) throw new ApiError(res.status, 'download_failed', `Download failed (${res.status})`);
+  const blob = await res.blob();
+  const blobUrl = window.URL.createObjectURL(blob);
+  const a = window.document.createElement('a');
+  a.href = blobUrl;
+  a.download = filename;
+  window.document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10000);
+}
+
 function ws(id:string):string{return '/workspaces/'+encodeURIComponent(id)}
 function jpath(id:string,jid:string):string{return ws(id)+'/jobs/'+encodeURIComponent(jid)}
 

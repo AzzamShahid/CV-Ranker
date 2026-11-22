@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {useParams} from 'react-router-dom';
-import {client} from '../api/client';
+import {client,downloadFileThroughBlob} from '../api/client';
 import {consumeSequence,isTerminalJob,newerSnapshot,nextReconnectMs} from '../api/observation';
 import {startDistinctIntent} from '../api/submissionIntent';
 import type {Job,Ranking,CandidateDetail,JobUsage,SemanticShadow,ReviewHistoryItem,RetentionSummary} from '../api/client';
@@ -345,8 +345,7 @@ export function RankingsPage(){
     if(latest.result_revision!==result.resultRevision||data.weights.revision!==result.weightRevision)
       throw new Error('Result or weight revision changed. Reload before export.');
     const file=await client.export(workspaceId,job.id,latest.result_revision,data.weights.revision);
-    const link=document.createElement('a');link.href=`/api/v1/workspaces/${workspaceId}/exports/${file.id}/download`;
-    link.download='Reliance_Weaving_Mills_Assessment.zip';document.body.append(link);link.click();link.remove();
+    await downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/exports/${file.id}/download`, `Reliance_Weaving_Mills_Assessment_${file.id.slice(0, 8)}.zip`);
   }catch(e:unknown){setExportError(e instanceof Error?e:new Error('Export failed'))}
   finally{setBusy(false)}
  };
@@ -599,8 +598,15 @@ export function CandidateDetailView({
           ) : null}
           <Status value={!weighted||weighted.weighted_score===null?'Assessment incomplete':
             'Weighted score '+weighted.weighted_score.toFixed(2)+'%'}/>
-          {candidateId?<a className="btn small subtle" href={`/api/v1/workspaces/${workspaceId}/documents/${candidateId}/download`}>
-            <DownloadIcon size={14} style={{marginRight:4}} />Download source</a>:null}
+          {candidateId ? (
+            <Button
+              size="small"
+              kind="subtle"
+              onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/documents/${candidateId}/download`, `${detail.candidate.candidate_name.replace(/\.[^/.]+$/, '')}.pdf`)}
+            >
+              <DownloadIcon size={14} style={{ marginRight: 4 }} />Download source
+            </Button>
+          ) : null}
           {onClose?<Button size="small" onClick={onClose} aria-label="Close candidate evidence">
             <CloseIcon size={14} style={{marginRight:4}} />Close</Button>:null}
         </div>
@@ -649,77 +655,118 @@ export function CandidateDetailView({
       })()}
       {focusedNotice ? <Message kind="success" style={{ marginTop: 12 }}>{focusedNotice}</Message> : null}
 
-      {/* EVIDENCE-BASED RANKING EXPLANATION (Image 1) */}
-      {detail.ranking_reasoning ? (
-        <div className="evidence-explanation-block" style={{ marginTop: 20 }}>
-          <div className="section-eyebrow">EVIDENCE-BASED RANKING EXPLANATION</div>
-          <h2 className="section-title" style={{ margin: '4px 0 6px 0' }}>Why this CV received its ranking</h2>
-          <p className="section-subtitle" style={{ margin: '0 0 16px 0', color: 'var(--text-muted)' }}>
-            What helped this candidate's score, and what held it back.
-          </p>
+      {/* EVIDENCE-BASED RANKING EXPLANATION (Image 2) */}
+      {(() => {
+        const reasoning = detail.ranking_reasoning ?? {
+          summary: `${detail.candidate.candidate_name} matches ${detail.candidate.matched_required + detail.candidate.matched_preferred} of ${detail.candidate.total_required + detail.candidate.total_preferred} criteria under the approved JD specifications.`,
+          placement_reason: null,
+          rank: weighted?.rank ?? null,
+          score: weighted?.weighted_score ?? null,
+          strengths: detail.final.Criteria.filter(c => c.Result === 'Found').map(c => ({
+            requirement_id: c.ID,
+            requirement: c.Requirement,
+            priority: c.Priority,
+            category: null,
+            decision: c.Result,
+            points: null,
+            why: c.Why || 'Verified Found evidence in candidate record.'
+          })),
+          gaps: detail.final.Criteria.filter(c => c.Result === 'Not Found').map(c => ({
+            requirement_id: c.ID,
+            requirement: c.Requirement,
+            priority: c.Priority,
+            category: null,
+            decision: c.Result,
+            points: null,
+            why: c.Why || 'Condition not established in provided candidate sources.'
+          })),
+          transferable: detail.final.Criteria.filter(c => c.Result === 'Transferable').map(c => ({
+            requirement_id: c.ID,
+            requirement: c.Requirement,
+            priority: c.Priority,
+            category: null,
+            decision: c.Result,
+            points: null,
+            why: c.Why || 'Related transferable skill; does not earn points.'
+          })),
+          head_to_head_summary: '',
+          top_candidate_advantages: [],
+          other_candidate_advantages: [],
+          score_gap: null,
+          all_comparisons: []
+        };
 
-          {/* ASSESSMENT SUMMARY CARD */}
-          <div className="assessment-summary-card">
-            <div className="summary-card-header">
-              <span className="summary-card-eyebrow">ASSESSMENT SUMMARY</span>
-              <span className="summary-card-rank-badge mono">
-                Rank #{detail.ranking_reasoning.rank ?? '—'} · {detail.ranking_reasoning.score != null ? `${detail.ranking_reasoning.score.toFixed(2)}%` : '—'}
-              </span>
-            </div>
-            <div className="summary-candidate-title">
-              {detail.candidate.candidate_name} · ranking rationale
-            </div>
-            <p className="summary-rationale-text">
-              {detail.ranking_reasoning.summary}
+        return (
+          <div className="evidence-explanation-block" style={{ marginTop: 20 }}>
+            <div className="section-eyebrow">EVIDENCE-BASED RANKING EXPLANATION</div>
+            <h2 className="section-title" style={{ margin: '4px 0 6px 0' }}>Why this CV received its ranking</h2>
+            <p className="section-subtitle" style={{ margin: '0 0 16px 0', color: 'var(--text-muted)' }}>
+              What helped this candidate's score, and what held it back.
             </p>
-          </div>
 
-          {/* TWO COLUMNS: WHAT HELPED vs WHAT REDUCED THE MATCH */}
-          <div className="score-factors-grid" style={{ marginTop: 18 }}>
-            <div className="score-factor-column positive">
-              <div className="factor-column-header positive">
-                <span className="factor-check-icon">✓</span> WHAT HELPED THIS CV
+            {/* ASSESSMENT SUMMARY CARD */}
+            <div className="assessment-summary-card">
+              <div className="summary-card-header">
+                <span className="summary-card-eyebrow">ASSESSMENT SUMMARY</span>
+                <span className="summary-card-rank-badge mono">
+                  Rank #{reasoning.rank ?? '—'} · {reasoning.score != null ? `${reasoning.score.toFixed(2)}%` : '—'}
+                </span>
               </div>
-              <div className="factor-cards-list">
-                {detail.ranking_reasoning.strengths.length > 0 ? (
-                  detail.ranking_reasoning.strengths.map((item, idx) => (
-                    <div key={idx} className="factor-card positive">
-                      <div className="factor-card-title">{item.requirement}</div>
-                      <div className="factor-card-points positive mono">
-                        +{item.points != null ? item.points.toFixed(2) : '0.00'} points
-                      </div>
-                      <div className="factor-card-why">{item.why}</div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="factor-card-empty">No positive points earned from verified Found criteria.</div>
-                )}
+              <div className="summary-candidate-title">
+                {detail.candidate.candidate_name} · ranking rationale
               </div>
+              <p className="summary-rationale-text">
+                {reasoning.summary}
+              </p>
             </div>
 
-            <div className="score-factor-column negative">
-              <div className="factor-column-header negative">
-                <span className="factor-cross-icon">◇</span> WHAT REDUCED THE MATCH
-              </div>
-              <div className="factor-cards-list">
-                {detail.ranking_reasoning.gaps.length > 0 ? (
-                  detail.ranking_reasoning.gaps.map((item, idx) => (
-                    <div key={idx} className="factor-card negative">
-                      <div className="factor-card-title">{item.requirement}</div>
-                      <div className="factor-card-points negative mono">
-                        {item.points != null ? item.points.toFixed(2) : '0.00'} points unearned
+            {/* TWO COLUMNS: WHAT HELPED vs WHAT REDUCED THE MATCH */}
+            <div className="score-factors-grid" style={{ marginTop: 18 }}>
+              <div className="score-factor-column positive">
+                <div className="factor-column-header positive">
+                  <span className="factor-check-icon">✓</span> WHAT HELPED THIS CV
+                </div>
+                <div className="factor-cards-list">
+                  {reasoning.strengths.length > 0 ? (
+                    reasoning.strengths.map((item, idx) => (
+                      <div key={idx} className="factor-card positive">
+                        <div className="factor-card-title">{item.requirement}</div>
+                        <div className="factor-card-points positive mono">
+                          {item.points != null ? `+${item.points.toFixed(2)} points` : 'Verified Match'}
+                        </div>
+                        <div className="factor-card-why">{item.why}</div>
                       </div>
-                      <div className="factor-card-why">{item.why}</div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="factor-card-empty">No unmet criteria identified.</div>
-                )}
+                    ))
+                  ) : (
+                    <div className="factor-card-empty">No positive points earned from verified Found criteria.</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="score-factor-column negative">
+                <div className="factor-column-header negative">
+                  <span className="factor-cross-icon">◇</span> WHAT REDUCED THE MATCH
+                </div>
+                <div className="factor-cards-list">
+                  {reasoning.gaps.length > 0 ? (
+                    reasoning.gaps.map((item, idx) => (
+                      <div key={idx} className="factor-card negative">
+                        <div className="factor-card-title">{item.requirement}</div>
+                        <div className="factor-card-points negative mono">
+                          {item.points != null ? `${item.points.toFixed(2)} points unearned` : 'Not Found'}
+                        </div>
+                        <div className="factor-card-why">{item.why}</div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="factor-card-empty">No unmet criteria identified.</div>
+                  )}
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      ) : null}
+        );
+      })()}
 
       {/* HEAD-TO-HEAD COMPARISON (Image 2) */}
       {(() => {
@@ -912,8 +959,15 @@ export function CandidateDetailView({
           <h2>Original extracted CV passages</h2>
           <span className="small text-muted">{detail.original_segments.length} verified candidate text segments extracted from source document</span>
         </div>
-        {candidateId?<a className="btn small subtle" href={`/api/v1/workspaces/${workspaceId}/documents/${candidateId}/download`}>
-          <DownloadIcon size={14} style={{marginRight:4}} />Download source</a>:null}
+        {candidateId ? (
+          <Button
+            size="small"
+            kind="subtle"
+            onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/documents/${candidateId}/download`, `${detail.candidate.candidate_name.replace(/\.[^/.]+$/, '')}.pdf`)}
+          >
+            <DownloadIcon size={14} style={{ marginRight: 4 }} />Download source
+          </Button>
+        ) : null}
       </div>
       {detail.original_segments.length?<div className="passages-stream">
         {detail.original_segments.map(source=><div className="passage-card" key={source.segment_id}>
@@ -973,30 +1027,95 @@ export function ReportsPage(){
  };
  return <><PageHeader title="Saved results & exports" description="Resume durable jobs, download exact result revisions, and inspect historical imports without reprocessing them."/>
   {error?<ErrorState error={error}/>:null}{notice?<Message kind="success">{notice}</Message>:null}
-  <Panel><h2>Saved assessment jobs</h2>{data.jobs.length?<div className="table-scroller"><table>
-    <thead><tr><th>Job</th><th>Created</th><th>Progress</th><th>State</th><th>Job Controls & Details</th></tr></thead>
-    <tbody>{data.jobs.map(job=><tr key={job.id}><td><strong>{job.kind==='assess'?'Candidate assessment':'JD extraction'}</strong><br/>
-      <small className="mono">{job.id.slice(0,12)}</small></td><td>{dateString(job.created)}</td><td>{job.progress}/{job.total}</td>
-      <td><Status value={job.state}/></td><td><div className="toolbar" style={{gap:6}}>
-        <ActionLink size="small" to={workspacePath(workspaceId,'progress',{jobId:job.id})}>Progress</ActionLink>
-        {job.kind==='assess'?<ActionLink size="small" to={workspacePath(workspaceId,'rankings',{jobId:job.id})}>Rankings</ActionLink>:null}
-        <Button kind="danger" size="small" disabled={busy} onClick={()=>{
-         if(confirmDestructive('saved job '+job.id.slice(0,8)))void doAction(async()=>{
-           await client.removeJob(workspaceId,job.id);
-           startDistinctIntent(workspaceId,job.kind==='assess'?'assess':'jd_extract');
-           setNotice('Saved job, candidate results and associated exports deleted.');
-         })}}>Delete</Button>
-      </div></td></tr>)}</tbody></table></div>:
-      <Blank title="No saved jobs" description="Start a JD extraction or candidate assessment."/>}</Panel>
-  <Panel><h2>Generated ZIP reports</h2>{data.exports.length?<div className="table-scroller"><table><thead>
-    <tr><th>Created</th><th>Result revision</th><th>Weight revision</th><th>Size</th><th>Export Actions</th></tr></thead><tbody>
-    {data.exports.map(item=><tr key={item.id}><td>{dateString(item.created)}</td><td>{item.result_revision}</td>
-      <td>{item.weight_revision}</td><td>{(item.size/1024).toFixed(1)} KB</td><td><div className="toolbar" style={{gap:6}}>
-       <a className="btn small" href={`/api/v1/workspaces/${workspaceId}/exports/${item.id}/download`}>Download ZIP</a>
-       <Button kind="danger" size="small" disabled={busy} onClick={()=>{if(confirmDestructive('export '+item.id.slice(0,8)))void doAction(async()=>{
-         await client.removeExport(workspaceId,item.id);setNotice('Export record and file deleted. External backups are unaffected.')
-       })}}>Delete</Button></div></td></tr>)}</tbody></table></div>:
-       <Blank title="No exports" description="Export a completed assessment from its rankings page."/>}</Panel>
+  <Panel><h2>Saved assessment jobs</h2>{data.jobs.length?<>
+    <div className="table-scroller desktop-table-scroller"><table>
+      <thead><tr><th>Job</th><th>Created</th><th>Progress</th><th>State</th><th>Job Controls & Details</th></tr></thead>
+      <tbody>{data.jobs.map(job=><tr key={job.id}><td><strong>{job.kind==='assess'?'Candidate assessment':'JD extraction'}</strong><br/>
+        <small className="mono">{job.id.slice(0,12)}</small></td><td>{dateString(job.created)}</td><td>{job.progress}/{job.total}</td>
+        <td><Status value={job.state}/></td><td><div className="toolbar" style={{gap:6}}>
+          <ActionLink size="small" to={workspacePath(workspaceId,'progress',{jobId:job.id})}>Progress</ActionLink>
+          {job.kind==='assess'?<ActionLink size="small" to={workspacePath(workspaceId,'rankings',{jobId:job.id})}>Rankings</ActionLink>:null}
+          <Button kind="danger" size="small" disabled={busy} onClick={()=>{
+           if(confirmDestructive('saved job '+job.id.slice(0,8)))void doAction(async()=>{
+             try {
+               await client.removeJob(workspaceId,job.id);
+               startDistinctIntent(workspaceId,job.kind==='assess'?'assess':'jd_extract');
+               setNotice('Saved job, candidate results and associated exports deleted.');
+             } catch (e: unknown) {
+               const msg = e instanceof Error ? e.message : String(e);
+               if (msg.includes('not found') || msg.includes('404')) {
+                 startDistinctIntent(workspaceId,job.kind==='assess'?'assess':'jd_extract');
+                 setNotice('Job was already deleted or not found.');
+               } else {
+                 throw e;
+               }
+             }
+           })}}>Delete</Button>
+        </div></td></tr>)}</tbody></table></div>
+    <div className="mobile-job-list">
+      {data.jobs.map(job=><div key={job.id} className="mobile-job-card">
+        <div className="mobile-job-header">
+          <strong>{job.kind==='assess'?'Candidate assessment':'JD extraction'}</strong>
+          <Status value={job.state}/>
+        </div>
+        <div className="mobile-job-meta">
+          <span className="mono small">{job.id.slice(0,12)}</span>
+          <span>{dateString(job.created)}</span>
+          <span>Progress: {job.progress}/{job.total}</span>
+        </div>
+        <div className="mobile-job-actions">
+          <ActionLink size="small" to={workspacePath(workspaceId,'progress',{jobId:job.id})}>Progress</ActionLink>
+          {job.kind==='assess'?<ActionLink size="small" to={workspacePath(workspaceId,'rankings',{jobId:job.id})}>Rankings</ActionLink>:null}
+          <Button kind="danger" size="small" disabled={busy} onClick={()=>{
+           if(confirmDestructive('saved job '+job.id.slice(0,8)))void doAction(async()=>{
+             try {
+               await client.removeJob(workspaceId,job.id);
+               startDistinctIntent(workspaceId,job.kind==='assess'?'assess':'jd_extract');
+               setNotice('Saved job, candidate results and associated exports deleted.');
+             } catch (e: unknown) {
+               const msg = e instanceof Error ? e.message : String(e);
+               if (msg.includes('not found') || msg.includes('404')) {
+                 startDistinctIntent(workspaceId,job.kind==='assess'?'assess':'jd_extract');
+                 setNotice('Job was already deleted or not found.');
+               } else {
+                 throw e;
+               }
+             }
+           })}}>Delete</Button>
+        </div>
+      </div>)}
+    </div>
+  </>:
+  <Blank title="No saved jobs" description="Start a JD extraction or candidate assessment."/>}</Panel>
+  <Panel><h2>Generated ZIP reports</h2>{data.exports.length?<>
+    <div className="table-scroller desktop-table-scroller"><table><thead>
+      <tr><th>Created</th><th>Result revision</th><th>Weight revision</th><th>Size</th><th>Export Actions</th></tr></thead><tbody>
+      {data.exports.map(item=><tr key={item.id}><td>{dateString(item.created)}</td><td>{item.result_revision}</td>
+        <td>{item.weight_revision}</td><td>{(item.size/1024).toFixed(1)} KB</td><td><div className="toolbar" style={{gap:6}}>
+         <Button size="small" onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/exports/${item.id}/download`, `TextileHR_Assessment_${item.id.slice(0, 8)}.zip`)}>Download ZIP</Button>
+         <Button kind="danger" size="small" disabled={busy} onClick={()=>{if(confirmDestructive('export '+item.id.slice(0,8)))void doAction(async()=>{
+           await client.removeExport(workspaceId,item.id);setNotice('Export record and file deleted. External backups are unaffected.')
+         })}}>Delete</Button></div></td></tr>)}</tbody></table></div>
+    <div className="mobile-export-list">
+      {data.exports.map(item=><div key={item.id} className="mobile-export-card">
+        <div className="mobile-export-header">
+          <strong>Revision {item.result_revision} Export</strong>
+          <span className="badge small">{(item.size/1024).toFixed(1)} KB</span>
+        </div>
+        <div className="mobile-export-meta">
+          <span>Created: {dateString(item.created)}</span>
+          <span>Weight Rev: {item.weight_revision}</span>
+        </div>
+        <div className="mobile-export-actions">
+          <Button size="small" onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/exports/${item.id}/download`, `TextileHR_Assessment_${item.id.slice(0, 8)}.zip`)}>Download ZIP</Button>
+          <Button kind="danger" size="small" disabled={busy} onClick={()=>{if(confirmDestructive('export '+item.id.slice(0,8)))void doAction(async()=>{
+            await client.removeExport(workspaceId,item.id);setNotice('Export record and file deleted. External backups are unaffected.')
+          })}}>Delete</Button>
+        </div>
+      </div>)}
+    </div>
+  </>:
+  <Blank title="No exports" description="Export a completed assessment from its rankings page."/>}</Panel>
   <Panel><h2>Data Retention Policy & Purge Automation</h2>
     <p className="small">Configurable local retention. Active jobs and unknown provider deliveries are strictly protected from purge.</p>
     {retention?<div className="grid cols3" style={{marginTop:12,marginBottom:12}}>

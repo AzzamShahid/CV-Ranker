@@ -680,7 +680,7 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
     @app.get('/api/v1/workspaces/{workspace_id}/exports/{export_id}/download',dependencies=[read])
     def download(workspace_id:str,export_id:str):
         row=services.store.export_row(workspace_id,export_id)
-        return FileResponse(services.store.export_root/row['stored_name'],media_type='application/zip',
+        return FileResponse(services.store.export_root/row['stored_name'],media_type='application/octet-stream',
                    filename='TextileHR_Assessment_'+export_id[:8]+'.zip',headers={'Cache-Control':'no-store'})
 
     @app.delete('/api/v1/workspaces/{workspace_id}/jobs/{job_id}',dependencies=[write],response_model=DeleteResultDTO)

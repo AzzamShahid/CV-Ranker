@@ -760,7 +760,8 @@ class Store:
         names=[]
         with self.tx() as db:
             job=db.execute('SELECT * FROM jobs WHERE id=? AND workspace_id=?',(job_id,workspace_id)).fetchone()
-            if job is None:raise NotFound('Assessment job not found')
+            if job is None:
+                return {'deleted':job_id}
             if job['state'] in ('queued','running','cancelling'):
                 raise Conflict('Stop and reconcile the active worker before deleting a job')
             if job['error_code']=='worker_unknown_delivery':
@@ -807,7 +808,8 @@ class Store:
         with self.tx() as db:
             row=db.execute('SELECT * FROM exports WHERE workspace_id=? AND id=?',
                            (workspace_id,export_id)).fetchone()
-            if row is None:raise NotFound('Export not found')
+            if row is None:
+                return {'deleted':export_id}
             # Never delete if this job is active: export may be in preparation.
             job=db.execute('SELECT state FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
             if job['state'] in ('running','queued','cancelling'):
@@ -821,7 +823,8 @@ class Store:
         with self.tx() as db:
             doc=db.execute('SELECT * FROM documents WHERE workspace_id=? AND id=?',
                            (workspace_id,doc_id)).fetchone()
-            if doc is None:raise NotFound('Document not found')
+            if doc is None:
+                return {'deleted':doc_id}
             if db.execute('SELECT 1 FROM jd_drafts WHERE document_id=? LIMIT 1',(doc_id,)).fetchone():
                 raise Conflict('This JD has an immutable draft or approval; preserve assessment provenance')
             if db.execute('SELECT 1 FROM candidate_results WHERE document_id=? LIMIT 1',(doc_id,)).fetchone():

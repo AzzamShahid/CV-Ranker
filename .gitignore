@@ -29,3 +29,6 @@ frontend/.submission-test/
 frontend/dist/
 
 frontend/.jdyears-test/
+frontend/.jdrows-test/
+frontend/.test-dist/
+frontend/dist/
