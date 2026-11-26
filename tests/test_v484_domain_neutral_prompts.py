@@ -29,6 +29,12 @@ def _runtime_prompts():
 def test_all_literal_model_prompts_avoid_fixed_professional_examples():
     prompts = _runtime_prompts()
     assert len(prompts) >= 8
+    for name, prompt in prompts.items():
+        assert isinstance(prompt, str) and prompt.strip(), f"{name} must be a non-empty string"
+        lower = prompt.lower()
+        assert "not django" not in lower, f"{name} contains 'not django'"
+        assert "not react" not in lower, f"{name} contains 'not react'"
+
     specific_names = (
         "LangChain", "LangGraph", "Haystack", "PyTorch", "TensorFlow",
         "GCP", "Google Cloud", "FastAPI", "Django", "time-series",
@@ -68,5 +74,5 @@ def test_jd_alternative_and_validation_prompts_are_domain_neutral():
     from cv_ranker.assessor import SYSTEM_PROMPT as LEGACY_PROMPT
     assert "OR alternatives" in SYSTEM_PROMPT
     assert "including" in SYSTEM_PROMPT and "faithful scope and qualifiers" in CORRECTION_PROMPT
-    assert "Another tool is not the named tool" in LEGACY_PROMPT
+    assert "unambiguous names for the SAME concept" in LEGACY_PROMPT
     assert "bare list of alternative tools alone" in LEGACY_PROMPT

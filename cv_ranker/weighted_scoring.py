@@ -282,7 +282,25 @@ def weighted_candidate(report: RankingReport, candidate: CandidateResult,
             possible = effective[key] * group_allocations[group] / 100 * item_fraction
         else:
             possible = effective[key] * shares[requirement.requirement_id] / 100
-        earned = possible if _earned(item) else 0.0
+
+        multiplier = 1.0
+        evidence_tier = "direct_match"
+        if _earned(item):
+            req_kind = getattr(requirement.constraint, "kind", "other")
+            if req_kind in {"experience", "responsibility"}:
+                cited_sections = {seg.section for seg in getattr(item, "evidence_segments", [])}
+                if cited_sections and cited_sections.issubset({"skills", "tools", "technologies", "competencies", "metadata"}):
+                    multiplier = 0.5
+                    evidence_tier = "unanchored_skill"
+                else:
+                    evidence_tier = "operational_anchor"
+            else:
+                evidence_tier = "direct_match"
+        else:
+            evidence_tier = "not_found"
+            multiplier = 0.0
+
+        earned = possible * multiplier
         score += earned
         if ((item.current_decision is not None and
              item.current_decision.processing_state != "completed") or
@@ -301,6 +319,7 @@ def weighted_candidate(report: RankingReport, candidate: CandidateResult,
             "possible_points": round(possible, 6),
             "earned_points": round(earned, 6),
             "found": bool(_earned(item)),
+            "evidence_tier": evidence_tier,
             "incomplete": item.assessment_state == "unverified",
         })
     provisional = bool(unresolved_ids)
@@ -338,11 +357,52 @@ def provisional_score_bounds(report: RankingReport, candidate: CandidateResult,
                        "using exactly the leaderboard's approved weighting.")}
 
 
+def candidate_knockout_tier(report: RankingReport, candidate: CandidateResult) -> tuple[int, str, list[str]]:
+    """Determine candidate qualification tier based on mandatory/required criteria.
+
+    Tier 1 (Eligible · Knockouts Met): All required criteria are verified Found.
+    Tier 2 (Review · Knockout Ambiguous): No required criteria confirmed Not Found,
+           but 1+ required criteria are Transferable or Unverified.
+    Tier 3 (Ineligible · Knockout Missing): 1+ required criteria confirmed Not Found.
+    """
+    assessments = {a.requirement_id: a for a in candidate.assessments}
+    missing_knockouts: list[str] = []
+    unverified_knockouts: list[str] = []
+
+    for req in report.requirements:
+        if req.priority == "required":
+            item = assessments.get(req.requirement_id)
+            if item is None:
+                unverified_knockouts.append(req.name)
+                continue
+            verdict = "Not Found"
+            if item.current_decision is not None:
+                verdict = (item.current_decision.verdict
+                           if item.current_decision.processing_state == "completed"
+                           else "Unverified")
+            elif item.assessment_state == "verified" and item.status == "matched":
+                verdict = "Found" if item.unified_status in (None, "Found") else item.unified_status
+            elif item.assessment_state == "unverified":
+                verdict = "Unverified"
+
+            if verdict == "Not Found":
+                missing_knockouts.append(req.name)
+            elif verdict in ("Transferable", "Unverified", "Assessment incomplete"):
+                unverified_knockouts.append(req.name)
+
+    if missing_knockouts:
+        return (3, "Tier 3 · Ineligible", missing_knockouts)
+    if unverified_knockouts:
+        return (2, "Tier 2 · Review Needed", unverified_knockouts)
+    return (1, "Tier 1 · Eligible", [])
+
+
 def weighted_leaderboard(report: RankingReport, weights: ScoreWeights) -> list[dict[str, object]]:
     rows = []
     for index, candidate in enumerate(report.candidates):
         scored = weighted_candidate(report, candidate, weights)
         grouped = criterion_bucket_counts(report, candidate)
+        tier_num, tier_label, missing_list = candidate_knockout_tier(report, candidate)
         # Derive weighted-score completeness from the canonical per-JD rows,
         # not a possibly absent/stale primary-score display projection. A
         # fully examined negative remains a verified zero, even if no prior
@@ -354,6 +414,9 @@ def weighted_leaderboard(report: RankingReport, weights: ScoreWeights) -> list[d
                      "weighted_score": official_score,
                      "verified_floor": scored["score"] if provisional else None,
                      "provisional": provisional,
+                     "tier": tier_num,
+                     "tier_label": tier_label,
+                     "missing_knockouts": missing_list,
                      "score_status": ("Unavailable" if scored["score"] is None else
                                        "Unavailable · incomplete" if provisional else "Verified"),
                      "unverified_count": len(scored.get("unverified_ids", [])),
@@ -370,6 +433,7 @@ def weighted_leaderboard(report: RankingReport, weights: ScoreWeights) -> list[d
     rows.sort(key=lambda row: (
         row["weighted_score"] is None, -(row["weighted_score"] or 0),
         row["provisional"],
+        row["tier"],
         row["candidate"].casefold(),
         report.candidates[int(row["candidate_index"])].candidate_source.casefold()))
     last_key = None

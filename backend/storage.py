@@ -19,7 +19,7 @@ import uuid
 from typing import Any
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 DATA_ROOT = Path(os.getenv('TEXTILEHR_DATA_DIR', str(Path.home() / '.textilehr-ai-web'))).expanduser().resolve()
 
 
@@ -74,7 +74,7 @@ class Store:
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA foreign_keys=ON')
         conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('PRAGMA busy_timeout=15000')
+        conn.execute('PRAGMA busy_timeout=30000')
         return conn
 
     @contextmanager
@@ -178,6 +178,14 @@ class Store:
                     key TEXT NOT NULL, request_hash TEXT NOT NULL,
                     deleted_at TEXT NOT NULL, PRIMARY KEY(workspace_id,key))''')
                 db.execute('INSERT OR IGNORE INTO schema_info VALUES (?,?)',(4,now()))
+            if version < 5:
+                # Add owner_id to workspaces for multi-tenant isolation
+                cursor = db.execute("PRAGMA table_info(workspaces)")
+                cols = [r["name"] for r in cursor.fetchall()]
+                if "owner_id" not in cols:
+                    db.execute("ALTER TABLE workspaces ADD COLUMN owner_id TEXT DEFAULT 'local_operator'")
+                    db.execute("CREATE INDEX IF NOT EXISTS workspaces_owner ON workspaces(owner_id)")
+                db.execute('INSERT OR IGNORE INTO schema_info VALUES (?,?)',(5,now()))
             # Supporting tables for feature parity (focused review, semantic shadow, usage metrics, durable operations, cleanup)
             db.execute('''CREATE TABLE IF NOT EXISTS operations (
                 id TEXT PRIMARY KEY,
@@ -253,21 +261,27 @@ class Store:
         db.execute('INSERT INTO audit(workspace_id,event,reference_id,created) VALUES(?,?,?,?)',
                    (workspace_id,event,reference_id,now()))
 
-    def workspace(self, workspace_id: str):
+    def workspace(self, workspace_id: str, owner_id: str | None = None):
         with self.connect() as db:
             row = db.execute('SELECT * FROM workspaces WHERE id=?',(workspace_id,)).fetchone()
         if row is None: raise NotFound('Workspace not found')
-        return dict(row)
+        res = dict(row)
+        if owner_id is not None and res.get('owner_id') not in (None, '', 'local_operator', owner_id):
+            raise NotFound('Workspace not found')
+        return res
 
-    def create_workspace(self, title: str):
+    def create_workspace(self, title: str, owner_id: str = 'local_operator'):
         identifier = uid()
         with self.tx() as db:
-            db.execute('INSERT INTO workspaces VALUES(?,?,1,?,?)',(identifier,title,now(),now()))
+            db.execute('INSERT INTO workspaces(id,title,revision,created,updated,owner_id) VALUES(?,?,1,?,?,?)',
+                       (identifier,title,now(),now(),owner_id))
             self.audit(db,identifier,'workspace_created',identifier)
         return self.workspace(identifier)
 
-    def list_workspaces(self):
+    def list_workspaces(self, owner_id: str | None = None):
         with self.connect() as db:
+            if owner_id and owner_id != 'local_operator':
+                return [dict(row) for row in db.execute('SELECT * FROM workspaces WHERE owner_id=? ORDER BY created DESC LIMIT 100', (owner_id,))]
             return [dict(row) for row in db.execute('SELECT * FROM workspaces ORDER BY created DESC LIMIT 100')]
 
     def add_document(self, workspace_id: str, kind: str, filename: str, suffix: str, content: bytes):
@@ -776,11 +790,14 @@ class Store:
         for name in names:self._safe_unlink(self.export_root,name)
         return {'deleted':job_id}
 
-    def delete_workspace(self, workspace_id: str):
+    def delete_workspace(self, workspace_id: str, owner_id: str | None = None):
         """Explicit wholesale private-record deletion, without weakening FKs."""
         paths=[]
         with self.tx() as db:
-            if db.execute('SELECT 1 FROM workspaces WHERE id=?',(workspace_id,)).fetchone() is None:
+            ws_row = db.execute('SELECT * FROM workspaces WHERE id=?',(workspace_id,)).fetchone()
+            if ws_row is None:
+                raise NotFound('Workspace unavailable')
+            if owner_id is not None and ws_row['owner_id'] not in (None, '', 'local_operator', owner_id):
                 raise NotFound('Workspace unavailable')
             jobs=db.execute('SELECT * FROM jobs WHERE workspace_id=?',(workspace_id,)).fetchall()
             if any(j['state'] in ('queued','running','cancelling') or
@@ -1047,12 +1064,19 @@ class Store:
                                     break
                     from cv_ranker.schemas import RequirementAssessment, CandidateResult
                     from cv_ranker.scoring import score_candidate, assign_ranks
+                    current_errors = [
+                        err for err in current_report['candidates'][cand_idx].get('errors', [])
+                        if not err.startswith(f"{requirement_id}:")
+                        and not err.startswith(f"{requirement_id} ")
+                        and f"[{requirement_id}]" not in err
+                        and not err.startswith("Provisional verified-credit score calculated")
+                    ]
                     rescored = score_candidate(
                         candidate_name=current_report['candidates'][cand_idx]['candidate_name'],
                         requirements=report_data['requirements'],
                         assessments=[RequirementAssessment.model_validate(a) for a in current_cand_assess],
                         evaluation_mode=current_report['candidates'][cand_idx]['evaluation_mode'],
-                        errors=current_report['candidates'][cand_idx].get('errors', []),
+                        errors=current_errors,
                         candidate_source=candidate_id,
                     )
                     current_report['candidates'][cand_idx] = rescored.model_dump(mode='json')
@@ -1119,6 +1143,106 @@ class Store:
             }
             for r in rows
         ]
+
+    def apply_candidate_override(self, workspace_id: str, job_id: str, candidate_id: str,
+                                 requirement_id: str, override_verdict: str, audit_reason: str,
+                                 reviewer_name: str = 'Recruiter',
+                                 *, expected_result_revision: int | None = None):
+        if override_verdict not in ('Found', 'Not Found', 'Transferable'):
+            raise ValueError('Invalid override verdict: must be Found, Not Found, or Transferable')
+        if len(audit_reason.strip()) < 10:
+            raise ValueError('Audit reason must be at least 10 characters explaining the override justification')
+
+        with self.tx() as db:
+            job = db.execute('SELECT * FROM jobs WHERE id=? AND workspace_id=?', (job_id, workspace_id)).fetchone()
+            if job is None:
+                raise NotFound('Assessment job not found')
+            if job['state'] in ('queued', 'running', 'cancelling'):
+                raise Conflict('Wait for assessment to finish before submitting an override')
+            if not job['result_json']:
+                raise Conflict('Assessment has not produced a report to override')
+
+            current_revision = job['result_revision']
+            if expected_result_revision is not None and current_revision != expected_result_revision:
+                raise Conflict(f'Report revision conflict: expected revision {expected_result_revision}, but current revision is {current_revision}')
+
+            cand_row = db.execute('SELECT * FROM candidate_results WHERE job_id=? AND document_id=?',
+                                  (job_id, candidate_id)).fetchone()
+            if cand_row is None:
+                raise NotFound('Candidate result not found')
+
+            report_data = json.loads(job['result_json'])
+            cand_idx = next((i for i, c in enumerate(report_data['candidates']) if c['candidate_source'] == candidate_id), -1)
+            if cand_idx < 0:
+                raise NotFound('Candidate not found in report')
+
+            candidate = report_data['candidates'][cand_idx]
+            req_idx = next((i for i, a in enumerate(candidate['assessments']) if a['requirement_id'] == requirement_id), -1)
+            if req_idx < 0:
+                raise NotFound('Requirement not found in candidate assessments')
+
+            assessment = candidate['assessments'][req_idx]
+            prior_verdict = assessment.get('unified_status') or assessment.get('status') or 'Unknown'
+            if assessment.get('current_decision') and isinstance(assessment['current_decision'], dict):
+                prior_verdict = assessment['current_decision'].get('verdict') or prior_verdict
+
+            explanation = f"Human Recruiter Override by {reviewer_name}: {audit_reason.strip()}"
+            matched_status = 'matched' if override_verdict == 'Found' else 'not_matched'
+
+            assessment['status'] = matched_status
+            assessment['unified_status'] = override_verdict
+            assessment['assessment_state'] = 'verified'
+            assessment['current_decision'] = {
+                'verdict': override_verdict,
+                'explanation': explanation,
+                'processing_state': 'completed',
+                'provenance': 'human_override'
+            }
+
+            from cv_ranker.schemas import RequirementAssessment, CandidateResult, ValidatedRequirement
+            from cv_ranker.scoring import score_candidate, assign_ranks
+
+            rescored = score_candidate(
+                candidate_name=candidate['candidate_name'],
+                requirements=[ValidatedRequirement.model_validate(r) for r in report_data['requirements']],
+                assessments=[RequirementAssessment.model_validate(a) for a in candidate['assessments']],
+                evaluation_mode=candidate['evaluation_mode'],
+                errors=candidate.get('errors', []),
+                candidate_source=candidate_id,
+            )
+            report_data['candidates'][cand_idx] = rescored.model_dump(mode='json')
+            report_data['candidates'] = [c.model_dump(mode='json') for c in assign_ranks([CandidateResult.model_validate(c) for c in report_data['candidates']])]
+
+            new_revision = current_revision + 1
+            final_candidate = report_data['candidates'][cand_idx]
+
+            db.execute('UPDATE jobs SET result_json=?, result_revision=?, updated=? WHERE id=?',
+                       (json_dumps(report_data), new_revision, now(), job_id))
+            db.execute('UPDATE candidate_results SET result_json=?, committed=? WHERE job_id=? AND document_id=?',
+                       (json_dumps(final_candidate), now(), job_id, candidate_id))
+
+            review_id = uid()
+            db.execute('INSERT INTO focused_reviews VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (review_id, workspace_id, job_id, candidate_id, requirement_id,
+                        prior_verdict, override_verdict, explanation,
+                        json_dumps([]), now()))
+            self.audit(db, workspace_id, 'candidate_requirement_override', f"{candidate_id}:{requirement_id}")
+            self._event(db, job_id, 'candidate_requirement_overridden', {
+                'candidate_id': candidate_id,
+                'requirement_id': requirement_id,
+                'verdict': override_verdict,
+                'result_revision': new_revision,
+            })
+
+            return {
+                'candidate_id': candidate_id,
+                'requirement_id': requirement_id,
+                'prior_verdict': prior_verdict,
+                'override_verdict': override_verdict,
+                'audit_reason': explanation,
+                'result_revision': new_revision,
+                'updated': now()
+            }
 
     def save_semantic_shadow(self, workspace_id: str, job_id: str, shadow_data: dict):
         self.workspace(workspace_id)

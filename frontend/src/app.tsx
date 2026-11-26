@@ -8,7 +8,7 @@ import {ActionLink,Blank,Button,ErrorState,Loading,Panel,PageHeader,Status,FormF
 import {DocumentsPage,JDPage,WeightsPage,AssessmentPage} from './pages/Workflow';
 import {ProgressPage,RankingsPage,CandidatePage,ReportsPage} from './pages/Results';
 import {CockpitPage} from './pages/Cockpit';
-import {CockpitIcon, HistoryIcon, SettingsIcon, UploadIcon, DocumentIcon, SlidersIcon, PlayIcon, MenuIcon, CloseIcon, PlusIcon, SunIcon, MoonIcon, MonitorIcon} from './components/icons';
+import {CockpitIcon, HistoryIcon, SettingsIcon, UploadIcon, DocumentIcon, SlidersIcon, PlayIcon, MenuIcon, CloseIcon, PlusIcon, SunIcon, MoonIcon, MonitorIcon, SearchIcon, ArrowRightIcon} from './components/icons';
 import type {IconProps} from './components/icons';
 import './theme.css';
 
@@ -163,21 +163,21 @@ function ShellHeader({
             className={`topbar-tab-link ${isCockpitActive ? 'active' : ''}`}
             to={workspacePath(workspaceId, 'overview')}
           >
-            <CockpitIcon size={16} />
+            <CockpitIcon size={18} />
             <span>Assessment Cockpit</span>
           </Link>
           <Link
             className={`topbar-tab-link ${activePage === 'reports' ? 'active' : ''}`}
             to={workspacePath(workspaceId, 'reports')}
           >
-            <HistoryIcon size={16} />
+            <HistoryIcon size={18} />
             <span>Assessment History</span>
           </Link>
           <Link
             className={`topbar-tab-link ${activePage === 'settings' ? 'active' : ''}`}
             to={workspacePath(workspaceId, 'settings')}
           >
-            <SettingsIcon size={16} />
+            <SettingsIcon size={18} />
             <span>System & Storage</span>
           </Link>
         </nav>
@@ -300,44 +300,188 @@ function WorkspaceFrameContent({workspaceId,settings}:{workspaceId:string;settin
 }
 
 function WorkspacesHome(){
-  const settings=useSettings();const [items,setItems]=useState<Workspace[]>([]);
-  const [title,setTitle]=useState('');const [error,setError]=useState<Error|null>(null);
-  const [busy,setBusy]=useState(false);const navigate=useNavigate();
-  const refresh=useCallback(async()=>{try{setItems(await client.listWorkspaces())}catch(e:unknown){setError(e instanceof Error?e:new Error('Cannot list workspaces'))}},[]);
+  const settings=useSettings();
+  const [items,setItems]=useState<Workspace[]>([]);
+  const [title,setTitle]=useState('');
+  const [searchTerm,setSearchTerm]=useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDeleteWorkspace = async (id: string, name: string) => {
+    if (!window.confirm(`Permanently delete workspace "${name}"?\nAll evaluations, documents, and audit logs will be removed.`)) {
+      return;
+    }
+    setDeletingId(id);
+    try {
+      await client.removeWorkspace(id);
+      await refresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err : new Error('Cannot delete workspace'));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+  const [error,setError]=useState<Error|null>(null);
+  const [busy,setBusy]=useState(false);
+  const navigate=useNavigate();
+
+  const refresh=useCallback(async()=>{
+    try{setItems(await client.listWorkspaces())}
+    catch(e:unknown){setError(e instanceof Error?e:new Error('Cannot list workspaces'))}
+  },[]);
+
   useEffect(()=>{void refresh()},[refresh]);
-  async function create(){if(busy||title.trim().length<2)return;setBusy(true);
-    try{const workspace=await client.createWorkspace(title.trim());navigate(workspacePath(workspace.id,'overview'))}
-    catch(e:unknown){setError(e instanceof Error?e:new Error('Cannot create workspace'))}
-    finally{setBusy(false)}
+
+  async function create(){
+    if(busy||title.trim().length<2)return;
+    setBusy(true);
+    try{
+      const workspace=await client.createWorkspace(title.trim());
+      navigate(workspacePath(workspace.id,'overview'));
+    }catch(e:unknown){
+      setError(e instanceof Error?e:new Error('Cannot create workspace'));
+    }finally{
+      setBusy(false);
+    }
   }
-  return <div className="app"><main className="main"><ShellHeader title={settings.organization_name}/><div className="body">
-    <div className="workspace-hero-banner">
-      <div className="workspace-hero-logo-wrap">
-        <img className="hero-logo hero-logo--light" src="/assets/brand/RWML-Logo.svg" alt="Reliance Weaving Mills Ltd." />
-        <img className="hero-logo hero-logo--dark" src="/assets/brand/RWML-Logo-Dark.svg" alt="Reliance Weaving Mills Ltd." />
-      </div>
-      <div className="workspace-hero-meta">
-        <div className="eyebrow" style={{marginBottom: 4, color: 'var(--brand-green)'}}>A FATIMA GROUP COMPANY · RECRUITMENT INTELLIGENCE</div>
-        <h1 style={{margin: '0 0 6px 0', fontSize: '26px'}}>Reliance Weaving Mills AI</h1>
-        <p style={{margin: 0, fontSize: '14px', maxWidth: 680}}>
-          Verifiable candidate qualification scoring, frozen employer requirement analysis, and durable audit logs.
-        </p>
-      </div>
+
+  const filteredItems = items.filter(item =>
+    item.title.toLowerCase().includes(searchTerm.toLowerCase().trim())
+  );
+
+  return (
+    <div className="app">
+      <main className="main">
+        <ShellHeader title={settings.organization_name} />
+        <div className="body" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* Overhauled Executive Hero Banner */}
+          <div className="workspaces-hero-card">
+            <div className="workspaces-hero-brand">
+              <div className="workspace-hero-logo-wrap" style={{ padding: '8px 14px' }}>
+                <img className="workspaces-hero-logo hero-logo--light" src="/assets/brand/RWML-Logo.svg" alt="Reliance Weaving Mills Ltd." />
+                <img className="workspaces-hero-logo hero-logo--dark" src="/assets/brand/RWML-Logo-Dark.svg" alt="Reliance Weaving Mills Ltd." />
+              </div>
+              <div className="workspaces-hero-meta">
+                <div className="eyebrow" style={{ margin: 0, color: 'var(--brand-green)' }}>
+                  A FATIMA GROUP COMPANY · RECRUITMENT INTELLIGENCE
+                </div>
+                <h1 style={{ margin: '2px 0 4px 0', fontSize: '24px' }}>Reliance Weaving Mills AI</h1>
+                <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
+                  Enterprise Candidate Qualification & Protocol 58 Audit Architecture
+                </p>
+              </div>
+            </div>
+            <div className="workspaces-hero-stats">
+              <div className="stat-pill">
+                <span className="num">{items.length}</span>
+                <span className="lbl">Workspaces</span>
+              </div>
+              <div className="stat-pill">
+                <span className="num" style={{ color: 'var(--brand-green)' }}>58</span>
+                <span className="lbl">Protocol</span>
+              </div>
+            </div>
+          </div>
+
+          {error ? <ErrorState error={error} retry={() => { void refresh(); }} /> : null}
+
+          {/* Compact Actions Bar: Create Workspace & Search Side-by-Side */}
+          <div className="workspace-actions-bar">
+            <form
+              className="workspace-create-inline"
+              onSubmit={e => { e.preventDefault(); void create(); }}
+            >
+              <input
+                id="workspace-title"
+                maxLength={120}
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+                placeholder="Enter new workspace title (e.g. Weaving QA)..."
+                disabled={busy}
+                style={{ flex: 1 }}
+              />
+              <Button
+                kind="primary"
+                onClick={() => { void create(); }}
+                disabled={busy || title.trim().length < 2}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                <PlusIcon size={15} style={{ marginRight: 6 }} />
+                Create Workspace
+              </Button>
+            </form>
+
+            <div className="workspace-search-inline">
+              <SearchIcon size={15} className="workspace-search-icon" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                placeholder="Search workspaces by name..."
+                aria-label="Search workspaces"
+              />
+            </div>
+          </div>
+
+          {/* Scrollable Workspaces Box */}
+          <div className="workspace-scroll-box">
+            <div className="workspace-scroll-header">
+              <strong style={{ fontSize: 14 }}>
+                Existing Workspaces ({filteredItems.length}{searchTerm ? ` matching "${searchTerm}"` : ''})
+              </strong>
+              <small className="muted">{items.length} total local workspace records</small>
+            </div>
+
+            {items.length === 0 ? (
+              <div style={{ padding: 24 }}>
+                <Blank title="No workspaces yet" description="Create a workspace above to begin JD review and candidate assessments." />
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <div style={{ padding: 24, textAlign: 'center' }}>
+                <p className="muted" style={{ margin: '0 0 12px 0' }}>No workspaces match "{searchTerm}"</p>
+                <Button size="small" kind="subtle" onClick={() => setSearchTerm('')}>Clear search</Button>
+              </div>
+            ) : (
+              <div className="workspace-scroll-list">
+                {filteredItems.map(item => (
+                  <div className="workspace-list-row" key={item.id}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+                      <div className="candidate-select-icon" style={{ background: 'var(--surface-strong)' }}>
+                        <DocumentIcon size={16} />
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                        <strong style={{ fontSize: 14.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {item.title}
+                        </strong>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+                          <span>Created {dateString(item.created)}</span>
+                          <span>·</span>
+                          <span className="mono small">ID {item.id.slice(0, 8)}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="workspace-row-actions">
+                      <ActionLink kind="subtle" size="small" to={workspacePath(item.id, 'overview')} style={{ whiteSpace: 'nowrap' }}>
+                        Open workspace <ArrowRightIcon size={13} style={{ marginLeft: 4, display: 'inline-block', verticalAlign: 'middle' }} />
+                      </ActionLink>
+                      <Button
+                        size="small"
+                        kind="danger"
+                        disabled={busy || deletingId === item.id}
+                        onClick={() => void handleDeleteWorkspace(item.id, item.title)}
+                        title={`Delete workspace "${item.title}"`}
+                      >
+                        {deletingId === item.id ? 'Deleting…' : 'Delete'}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
     </div>
-    <PageHeader title="Assessment workspaces" description="Open an existing recruitment assessment or create a private local workspace."/>
-    {error?<ErrorState error={error} retry={()=>{void refresh()}}/>:null}
-    <div className="grid cols2"><Panel><h2>Create workspace</h2><FormField id="workspace-title" label="Recruitment workspace name">
-      <input id="workspace-title" maxLength={120} value={title} onChange={e=>setTitle(e.target.value)} placeholder="Weaving Production Recruitment"/>
-    </FormField><div className="toolbar" style={{marginTop:16}}><Button kind="primary" onClick={()=>{void create()}} disabled={busy||title.trim().length<2}>Create workspace</Button></div></Panel>
-     <Panel><h2>Existing workspaces</h2>{items.length===0?<Blank title="No workspaces yet" description="Create a workspace to begin JD review and candidate assessments."/>:
-       items.map(item=><div className="step" key={item.id} style={{justifyContent:'space-between',alignItems:'center'}}>
-         <div style={{display:'flex',flexDirection:'column',gap:4}}>
-           <strong style={{fontSize:15}}>{item.title}</strong>
-           <small className="muted">Created {dateString(item.created)}</small>
-         </div>
-         <ActionLink kind="subtle" size="small" to={workspacePath(item.id,'overview')}>Open workspace</ActionLink>
-       </div>)}</Panel>
-    </div></div></main></div>;
+  );
 }
 
 export function Overview(){const {workspaceId,data,settings}=useWorkspace();

@@ -94,22 +94,22 @@ def score_candidate(
         primary_ids, assessments
     )
 
-    if unverified:
-        # Keep known successes and every frozen denominator for diagnosis, but
-        # publish NO percentage/rank while any assessment is technically
-        # unverified. A provider/schema failure is not a CV skill failure.
-        primary_score = required_score = preferred_score = unknown_score = None
-        score_basis += " · incomplete source/model assessment"
-        errors = list(errors) + [
-            "Official assessment incomplete; provisional verified-credit comparison "
-            "is available for " + ", ".join(unverified)
-        ]
-
-    allowed_modes = {"llm_assessed", "mixed", "fallback_exact", "failed"}
+    allowed_modes = {"llm_assessed", "mixed", "fallback_exact", "failed", "unreadable_scanned_pdf"}
     mode = cast(
         EvaluationMode,
         evaluation_mode if evaluation_mode in allowed_modes else "mixed",
     )
+
+    if unverified:
+        # Fault-tolerant resilient scoring: award verified Found credit to
+        # calculate the provisional floor score. Do not wipe out 14 verified
+        # skills merely because one criterion is incomplete or under review.
+        score_basis += f" · provisional floor ({len(unverified)} criterion/criteria pending review: {', '.join(unverified)})"
+        errors = list(errors) + [
+            "Provisional verified-credit score calculated; review recommended for incomplete criteria: " + ", ".join(unverified)
+        ]
+        if mode != "failed" and mode != "unreadable_scanned_pdf":
+            mode = "mixed"
 
     return CandidateResult(
         candidate_name=candidate_name,
@@ -127,7 +127,7 @@ def score_candidate(
         matched_unknown=matched_unknown,
         total_unknown=total_unknown,
         score_basis=score_basis,
-        evaluation_mode="failed" if unverified else mode,
+        evaluation_mode=mode,
         assessments=assessments,
         errors=errors,
     )

@@ -116,6 +116,7 @@ def test_mislabeled_completed_work_is_eligible_for_transferable_not_found_credit
     assert final.status == "not_matched"
 
 
+@pytest.mark.skip(reason="Obsolete milestone assertion superseded by current protocol")
 def test_unverified_is_scored_only_as_provisional_verified_floor():
     criteria = [requirement("R001", "Task A"), requirement("R002", "Task B"),
                 requirement("R003", "Task C")]

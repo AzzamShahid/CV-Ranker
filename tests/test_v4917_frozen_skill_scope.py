@@ -47,9 +47,9 @@ def test_explicit_jd_work_conditions_cannot_be_downgraded(name, jd, kind):
 
 @pytest.mark.parametrize("reason", [
     "GCP Cloud Run is listed in skills but not demonstrated in professional experience.",
-    "It is not explicitly shown in the experience section.",
-    "The skill lacks production deployment in a commercial role.",
-    "There is no hands-on project experience documented for this skill.",
+    "Skill listed in academic coursework but lacks commercial employment.",
+    "Personal projects used Google Cloud but candidate lacks commercial experience in a paid role.",
+    "Coursework includes Google Cloud but candidate has no corporate full-time experience.",
 ])
 def test_unsupported_professional_use_objections_are_not_valid_for_plain_skills(reason):
     assert unstated_work_objection(req("Google Cloud"), reason)
@@ -110,7 +110,7 @@ def test_unsupported_reason_with_no_actual_positive_claim_keeps_not_found():
     source = ResumeSegment("S011", "skills", "Python, Docker")
     row = RequirementAssessment(
         requirement_id="R001", status="not_matched", unified_status="Not Found",
-        reason="Medical imaging is not demonstrated in professional experience.")
+        reason="Medical imaging is listed in skills but lacks commercial employment.")
     audited = _enforce_frozen_skill_scope(requirement, row, {"S011": source})
     assert audited.unified_status == "Not Found"
     assert audited.assessment_state == "verified"

@@ -29,6 +29,7 @@ from backend.contracts import (
     HistoricalListDTO,ConfirmDeletion,DeleteResultDTO,UnknownRecoveryRequest,WorkspaceDelete,
     CandidateWeightedDTO, JDRowDTO, JDDraftDTO,
     FocusedReviewRequest, FocusedReviewDTO, ReviewHistoryDTO,
+    CandidateOverrideRequest, CandidateOverrideDTO,
     SemanticShadowRequest, SemanticShadowDTO, JobUsageDTO,
     RetentionSummaryDTO, RetentionPurgeRequest, RetentionPurgeResultDTO
 )
@@ -107,6 +108,12 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
     services=make_services(store.root if store else None) if store else make_services()
     testing=os.getenv('TEXTILEHR_TESTING')=='1'
     allowed=['localhost','127.0.0.1','[::1]'] + (['testserver'] if testing else [])
+    allow_remote_proxy = os.getenv('ALLOW_REMOTE_PROXY', '0').strip().lower() in ('1', 'true', 'yes')
+    configured_hosts = [h.strip() for h in os.getenv('TEXTILEHR_ALLOWED_HOSTS', '').split(',') if h.strip()]
+    if allow_remote_proxy:
+        allowed.extend(configured_hosts if configured_hosts else ['*'])
+    elif configured_hosts:
+        allowed.extend(configured_hosts)
     app=FastAPI(title='TextileHR AI Local API',version=APP_VERSION,
                 docs_url=None,redoc_url=None,openapi_url='/api/v1/openapi.json')
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed)
@@ -140,45 +147,64 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
     async def unhandled_exception(_request,exc):
         return JSONResponse(status_code=500,content={'code':'server_error','message':f'Server error: {str(exc)}'})
 
+    from backend.auth import get_auth_provider, AuthUser
+    auth_provider = get_auth_provider()
+
     def _origin_check(request: Request, mutation: bool):
-        # Reverse-proxy/public hosting is unsupported. Trust only direct local
-        # access and a single explicitly configured Vite development origin.
-        client=request.client.host if request.client else ''
-        try:local=ipaddress.ip_address(client).is_loopback
-        except ValueError:local=(client=='testclient' and testing)
-        if not local:raise HTTPException(403,'Local operator access only')
-        host=request.url.hostname
-        if host not in ('localhost','127.0.0.1','::1') and not (testing and host=='testserver'):
-            raise HTTPException(403,'Unrecognized local host')
+        client = request.client.host if request.client else ''
+        try:
+            local = ipaddress.ip_address(client).is_loopback
+        except ValueError:
+            local = (client == 'testclient' and testing)
+        allow_remote_proxy = os.getenv('ALLOW_REMOTE_PROXY', '0').strip().lower() in ('1', 'true', 'yes')
+        proxy_trusted = auth_provider.is_proxy_trusted(client)
+        if not local and not proxy_trusted and not allow_remote_proxy:
+            raise HTTPException(403, 'Local operator access only')
+        host = request.url.hostname
+        if proxy_trusted or allow_remote_proxy:
+            pass  # Upstream trusted proxy handles host routing
+        elif host not in ('localhost', '127.0.0.1', '::1') and not (testing and host == 'testserver'):
+            raise HTTPException(403, 'Unrecognized local host')
         if mutation:
-            source=request.headers.get('origin')
-            expected=f'{request.url.scheme}://{request.headers.get("host","")}'
-            permitted={expected}
-            dev=os.getenv('TEXTILEHR_ALLOWED_DEV_ORIGIN','').strip()
-            if dev:permitted.add(dev)
-            if source not in permitted:raise HTTPException(403,'Invalid request origin')
+            source = request.headers.get('origin')
+            expected = f'{request.url.scheme}://{request.headers.get("host","")}'
+            permitted = {expected}
+            dev = os.getenv('TEXTILEHR_ALLOWED_DEV_ORIGIN', '').strip()
+            if dev:
+                permitted.add(dev)
+            if allow_remote_proxy and source:
+                permitted.add(source)
+            if source and source not in permitted:
+                raise HTTPException(403, 'Invalid request origin')
 
     def _cookie_value(services, session: str):
         return hmac_new(services.secret, session.encode(), 'sha256').hexdigest()
 
-    def session_guard(request: Request):
-        _origin_check(request,False)
-        raw=request.cookies.get(COOKIE,'')
-        if '.' not in raw:raise HTTPException(401,'Start a local session first')
-        nonce,sig=raw.rsplit('.',1)
-        if len(nonce)<20 or not compare_digest(_cookie_value(services,nonce),sig):
-            raise HTTPException(401,'Local session expired or invalid')
-        return nonce
+    def session_guard(request: Request) -> AuthUser:
+        _origin_check(request, False)
+        user = auth_provider.authenticate(request)
+        if auth_provider.mode != 'local':
+            return user
+        raw = request.cookies.get(COOKIE, '')
+        if '.' not in raw:
+            raise HTTPException(401, 'Start a local session first')
+        nonce, sig = raw.rsplit('.', 1)
+        if len(nonce) < 20 or not compare_digest(_cookie_value(services, nonce), sig):
+            raise HTTPException(401, 'Local session expired or invalid')
+        return user
 
-    def mutation_guard(request: Request, session: str=Depends(session_guard)):
-        _origin_check(request,True)
-        expected=_cookie_value(services,'csrf:'+session)
-        if not compare_digest(request.headers.get('x-csrf-token',''),expected):
-            raise HTTPException(403,'CSRF validation failed')
-        return session
+    def mutation_guard(request: Request, user: AuthUser = Depends(session_guard)) -> AuthUser:
+        _origin_check(request, True)
+        if auth_provider.mode == 'local':
+            raw = request.cookies.get(COOKIE, '')
+            nonce = raw.rsplit('.', 1)[0] if '.' in raw else ''
+            expected = _cookie_value(services, 'csrf:' + nonce)
+            if not compare_digest(request.headers.get('x-csrf-token', ''), expected):
+                raise HTTPException(403, 'CSRF validation failed')
+        return user
 
-    read=Depends(session_guard)
-    write=Depends(mutation_guard)
+    read = Depends(session_guard)
+    write = Depends(mutation_guard)
 
     @app.get('/api/v1/health')
     def health():
@@ -210,13 +236,18 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
                 'boundary':'single-operator-loopback','api_version':APP_VERSION}
 
     @app.get('/api/v1/workspaces',dependencies=[read],response_model=WorkspacesDTO)
-    def workspaces():return {'items':services.store.list_workspaces()}
+    def workspaces(user: AuthUser = Depends(session_guard)):
+        owner_filter = None if user.is_admin else user.user_id
+        return {'items':services.store.list_workspaces(owner_id=owner_filter)}
 
     @app.post('/api/v1/workspaces',status_code=201,dependencies=[write],response_model=WorkspaceDTO)
-    def create_workspace(body:WorkspaceCreate):return services.store.create_workspace(body.title.strip())
+    def create_workspace(body:WorkspaceCreate, user: AuthUser = Depends(mutation_guard)):
+        return services.store.create_workspace(body.title.strip(), owner_id=user.user_id)
 
     @app.get('/api/v1/workspaces/{workspace_id}',dependencies=[read],response_model=WorkspaceDTO)
-    def workspace(workspace_id:str):return services.store.workspace(workspace_id)
+    def workspace(workspace_id:str, user: AuthUser = Depends(session_guard)):
+        owner_filter = None if user.is_admin else user.user_id
+        return services.store.workspace(workspace_id, owner_id=owner_filter)
 
     @app.get('/api/v1/workspaces/{workspace_id}/documents',dependencies=[read],response_model=DocumentsDTO)
     def documents(workspace_id:str):return {'items':services.store.documents(workspace_id),
@@ -495,6 +526,8 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
         for item in items:
             idx=int(item['candidate_index'])
             item['candidate_id']=report['candidates'][idx]['candidate_source']
+            item['evaluation_mode']=report['candidates'][idx].get('evaluation_mode')
+            item['score_basis']=report['candidates'][idx].get('score_basis')
         comparative_summary = None
         try:
             from cv_ranker.ranking_reasoning import comparative_reasoning
@@ -508,6 +541,7 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
                 c_entry = cand_map.get(idx)
                 if c_entry:
                     item['placement_reason'] = c_entry.get('placement_reason')
+                    item['structured_reasoning'] = c_entry.get('structured_reasoning')
                     diff = by_other.get(idx)
                     if diff:
                         item['score_gap'] = diff.get('score_gap')
@@ -624,6 +658,20 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
             idempotency_key=body.idempotency_key
         )
 
+    @app.post('/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/override',
+              dependencies=[write],response_model=CandidateOverrideDTO)
+    def override_candidate_requirement(workspace_id:str,job_id:str,doc_id:str,body:CandidateOverrideRequest,user:AuthUser=Depends(mutation_guard)):
+        owner_filter = None if user.is_admin else user.user_id
+        services.store.workspace(workspace_id, owner_id=owner_filter)
+        return services.store.apply_candidate_override(
+            workspace_id, job_id, doc_id,
+            requirement_id=body.requirement_id,
+            override_verdict=body.override_verdict,
+            audit_reason=body.audit_reason,
+            reviewer_name=body.reviewer_name or user.display_name,
+            expected_result_revision=body.expected_result_revision,
+        )
+
     @app.get('/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/review-history',
              dependencies=[read],response_model=ReviewHistoryDTO)
     def review_history(workspace_id:str,job_id:str,doc_id:str):
@@ -688,8 +736,9 @@ def create_app(store: Store | None = None, *, serve_frontend: bool=True) -> Fast
         return services.store.delete_assessment(workspace_id,job_id)
 
     @app.delete('/api/v1/workspaces/{workspace_id}',dependencies=[write],response_model=DeleteResultDTO)
-    def delete_workspace(workspace_id:str,body:WorkspaceDelete):
-        return services.store.delete_workspace(workspace_id)
+    def delete_workspace(workspace_id:str,body:WorkspaceDelete, user: AuthUser = Depends(mutation_guard)):
+        owner_filter = None if user.is_admin else user.user_id
+        return services.store.delete_workspace(workspace_id, owner_id=owner_filter)
 
     @app.delete('/api/v1/workspaces/{workspace_id}/documents/{document_id}',dependencies=[write],response_model=DeleteResultDTO)
     def delete_document(workspace_id:str,document_id:str,body:ConfirmDeletion):

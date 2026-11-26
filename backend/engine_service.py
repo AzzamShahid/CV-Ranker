@@ -186,13 +186,14 @@ def focused_review_candidate(
         from cv_ranker.config import Settings
         settings = Settings(**settings_params(job_settings))
         ranker = (ranker_factory or CVRanker)(settings, use_llm=True, unified=True)
+        as_of_str = (as_of_date.isoformat() if hasattr(as_of_date, "isoformat") else as_of_date) if as_of_date else report.assessment_as_of_date
         judgment = _judge_requirement(
             ranker.llm,
             requirement,
             assessment,
             [],
             sources,
-            as_of_date=as_of_date or report.assessment_as_of_date,
+            as_of_date=as_of_str,
         )
     else:
         from cv_ranker.fallback import fallback_assessment
@@ -299,12 +300,19 @@ def focused_review_candidate(
         else:
             new_assessments.append(a)
 
+    cleaned_errors = [
+        err for err in candidate.errors
+        if not err.startswith(f"{requirement_id}:")
+        and not err.startswith(f"{requirement_id} ")
+        and f"[{requirement_id}]" not in err
+        and not err.startswith("Provisional verified-credit score calculated")
+    ]
     scored = score_candidate(
         candidate_name=candidate.candidate_name,
         requirements=report.requirements,
         assessments=new_assessments,
         evaluation_mode=candidate.evaluation_mode,
-        errors=candidate.errors,
+        errors=cleaned_errors,
         candidate_source=candidate.candidate_source,
     )
     scored = scored.model_copy(update={"candidate_source": candidate.candidate_source})

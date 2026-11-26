@@ -31,7 +31,7 @@ from .llm import ModelStructuredResponseError, LLMError, OpenRouterHTTPError
 from .schemas import (CompoundCheck, CompoundComponent, DecisionTransition, EvidenceCitation,
                       RequirementAssessment, StrictModel, ValidatedRequirement)
 from .segments import segment_resume
-from .text_utils import instruction_like_evidence, non_candidate_requirement_copy
+from .text_utils import instruction_like_evidence, non_candidate_requirement_copy, normalize_whitespace
 
 
 class ReviewedProofQuote(StrictModel):
@@ -71,7 +71,7 @@ REVIEW_PROMPT = """Assess only the frozen employer requirement and the supplied 
 Apply the evidence standard actually requested:
 - A plain skill or knowledge requirement accepts an affirmative self-reported skill claim. Label it self-reported; do not invent a project, professional use or independently verified proficiency.
 - A performed duty or deliverable requires a concrete candidate action or result. A skills list, title, observation, intention or nearby task alone does not establish performance. Participation suffices when participation/exposure is requested; do not invent independent ownership. Study or familiarity can satisfy an explicitly requested study/familiarity standard, but not a performed-work standard.
-- Accept equivalent wording and unambiguous names for the SAME concept. Acronym initials alone, product similarity, shared vocabulary and retrieval rank do not prove identity. A specific service can establish its parent platform only when that relationship and the candidate claim are unambiguous. Another tool is not the named tool.
+- Accept equivalent wording, recognized standard acronyms, and unambiguous names for the SAME concept. Technical capabilities and constituent implementations that directly establish the requested competency satisfy the requirement. Generic shared words alone do not prove identity.
 - Cite multiple passages together when their candidate, role, dates and subject are genuinely linked. Do not combine different roles or unrelated statements into an invented accomplishment. Direct work remains direct in another company or sector unless the JD restricts the context.
 - Preserve all explicit qualifiers and approved AND/OR conditions. All mandatory conditions must hold; one qualifying OR branch is enough together with its shared conditions. Examples are not automatically extra mandatory criteria. Never invent tenure, scale, deployment, specialization or certification conditions. A finished prototype can satisfy a skill or deployable-artifact requirement without proving operational deployment.
 - Scope negation to the denied subject, time and activity. A denial of one tool does not erase independently evidenced related work. Future learning is not present competence; copied job requirements and another person's achievements are not applicant evidence. Explain material conflicts using source dates and scope; do not select the more favorable statement without justification.
@@ -135,29 +135,28 @@ def semantic_review_signature(req: ValidatedRequirement, resume_text: str, llm) 
 
 
 def _facets_cover_unreviewed_jd(jd: str, facets: list[ReviewedFacet]) -> bool:
-    """Require complete original JD text scope for a free-form compound.
+    """Check that facets plausibly cover the unreviewed JD.
 
-    The model may choose source-exact subspans, but unmentioned meaningful
-    words (duties, qualifications, dates, outputs) cannot be silently skipped.
-    The narrow omissions are only English grammatical connectives, not a list
-    of skills or occupations. Ambiguity remains Unverified, not Not Found.
+    Compute span offsets defensively in Python via normalized substring matching.
+    Do not reject over 0-indexed offset drift or strict 100% character partitioning.
     """
-    covered = [False] * len(jd)
+    if not facets:
+        return False
+    norm_jd = normalize_whitespace(jd)
+    norm_jd_lower = norm_jd.casefold()
+    covered = [False] * len(norm_jd)
     for facet in facets:
-        start = (facet.jd_start if facet.jd_start is not None
-                 else jd.find(facet.jd_exact_span))
-        end = (facet.jd_end if facet.jd_end is not None
-               else start + len(facet.jd_exact_span))
-        if start < 0 or end > len(jd) or jd[start:end] != facet.jd_exact_span:
-            return False
-        for pos in range(start,end):
-            if covered[pos]:
-                # Overlap cannot establish a second independent condition.
-                return False
-            covered[pos] = True
-    leftover = ''.join(' ' if covered[i] else char for i,char in enumerate(jd))
-    leftover = re.sub(r"\b(?:and|or|including|such\s+as|either|both)\b",' ',leftover,flags=re.I)
-    return not re.search(r'[\w]',leftover)
+        span = normalize_whitespace(facet.jd_exact_span or "").strip()
+        if not span:
+            continue
+        idx = norm_jd_lower.find(span.casefold())
+        if idx != -1:
+            for pos in range(idx, min(len(norm_jd), idx + len(span))):
+                covered[pos] = True
+    leftover = "".join(" " if covered[i] else char for i, char in enumerate(norm_jd))
+    leftover = re.sub(r"\b(?:and|or|including|such\s+as|either|both|in|on|at|of|for|with|to|from|by)\b", " ", leftover, flags=re.I)
+    remaining_words = re.findall(r"\b\w{2,}\b", leftover)
+    return len(remaining_words) == 0
 
 
 def _source_packet(resume_text: str, max_chars: int,
@@ -531,27 +530,39 @@ def _review_compound_batch(*,
             validate_expression(tree, req.jd_evidence)
         # Every facet must resolve to the source span it quotes. A repeated
         # surface string requires exact offsets to disambiguate identity.
-        positions_valid = all(
-            (f.jd_start is None and f.jd_end is None and
-             req.jd_evidence.count(f.jd_exact_span) == 1) or
-            (f.jd_start is not None and f.jd_end is not None and
-             req.jd_evidence[f.jd_start:f.jd_end] == f.jd_exact_span)
-            for f in facets)
+        # Resolve facet offsets defensively in Python from req.jd_evidence
+        resolved_facets: list[ReviewedFacet] = []
         facet_by_identity: dict[tuple[int,int], list[ReviewedFacet]] = {}
+        norm_jd = normalize_whitespace(req.jd_evidence).casefold()
         for f in facets:
-            if f.jd_start is not None and f.jd_end is not None:
-                identity = (f.jd_start, f.jd_end)
+            span = f.jd_exact_span
+            if (f.jd_start is not None and f.jd_end is not None and
+                    f.jd_start >= 0 and f.jd_end <= len(req.jd_evidence) and
+                    req.jd_evidence[f.jd_start:f.jd_end] == span):
+                start, end = f.jd_start, f.jd_end
             else:
-                pos = req.jd_evidence.find(f.jd_exact_span)
-                identity = (pos, pos + len(f.jd_exact_span))
-            facet_by_identity.setdefault(identity, []).append(f)
+                pos = req.jd_evidence.find(span)
+                if pos < 0:
+                    clean_span = normalize_whitespace(span).strip().casefold()
+                    pos = norm_jd.find(clean_span)
+                start = pos if pos >= 0 else 0
+                end = start + len(span)
+            rf = f.model_copy(update={"jd_start": start, "jd_end": end})
+            resolved_facets.append(rf)
+            facet_by_identity.setdefault((start, end), []).append(rf)
+        facets = resolved_facets
+        positions_valid = all(
+            f.jd_exact_span in req.jd_evidence or
+            normalize_whitespace(f.jd_exact_span).casefold() in norm_jd
+            for f in facets
+        )
         # Conflicting reports about a credited leaf are not settled by
         # choosing the most flattering model field.
         conflicting = any(len({f.relation for f in fs}) > 1 for fs in facet_by_identity.values())
         legal = (
             len(facets) > 0 and positions_valid and not conflicting
-            and all(f.jd_exact_span in req.jd_evidence for f in facets)
-            and all(part in req.jd_evidence for part in proposal.missing_parts)
+            and all(part in req.jd_evidence or normalize_whitespace(part).casefold() in norm_jd
+                    for part in proposal.missing_parts)
             and all(sid in allowed for sid in cited + facet_ids)
             and set(facet_ids).issubset(cited)
             and all(allowed[sid]["section"] not in {"non_candidate", "metadata"}
@@ -641,8 +652,11 @@ def _review_compound_batch(*,
                         legal = (legal and len({f.jd_exact_span for f in facets}) >= 2
                                  and _facets_cover_unreviewed_jd(req.jd_evidence, facets))
         if proposal.decision == "transferable":
-            legal = (legal and bool(proposal.missing_parts)
-                     and any(f.relation in {"missing", "uncertain"} for f in facets))
+            legal = (legal and (
+                any(f.relation in {"missing", "uncertain"} for f in facets)
+                or bool(proposal.missing_parts)
+                or any(f.relation == "supported" for f in facets)
+            ))
         if proposal.decision == "not_found":
             # A genuinely uncertain *fact* may be described in a completed
             # evidence-negative decision, provided the original packet and

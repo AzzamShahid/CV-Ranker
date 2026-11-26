@@ -17,7 +17,7 @@ import type {Document,JDRow,RunSettings,WeightInput,Weights} from '../api/client
 import {workspacePath} from '../router';
 import {useWorkspace} from '../app';
 import {ActionLink,Blank,Button,ErrorState,FormField,Message,PageHeader,Panel,Status,confirmDestructive} from '../components/ui';
-import {ArrowUpIcon,ArrowDownIcon,PlusIcon} from '../components/icons';
+import {ArrowUpIcon,ArrowDownIcon,PlusIcon,CheckIcon,CheckCircleIcon} from '../components/icons';
 
 export function useAction(){
   const [busy,setBusy]=useState(false);const [error,setError]=useState<Error|null>(null);
@@ -65,10 +65,10 @@ export function DocumentsPage(){
      <Panel><h2>Workspace documents</h2>{data.documents.length? <>
        <div className="table-scroller desktop-table-scroller">
          <table><thead><tr><th scope="col">Original filename</th><th scope="col">Kind</th><th scope="col">Size</th>
-           <th scope="col">Source ID</th><th scope="col" style={{ width: 180, textAlign: 'right' }}>Actions</th></tr></thead><tbody>
+           <th scope="col">Source ID</th><th scope="col" style={{ width: 190, textAlign: 'right', whiteSpace: 'nowrap' }}>Actions</th></tr></thead><tbody>
            {data.documents.map(file=><tr key={file.id}><td><strong>{file.filename}</strong></td><td><Status value={file.kind.toUpperCase()}/></td>
              <td>{(file.byte_size/1024).toFixed(1)} KB</td><td className="mono small">{file.id.slice(0,12)}</td>
-             <td style={{ textAlign: 'right' }}>
+             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
                  <Button size="small" onClick={() => void downloadFileThroughBlob(`/api/v1/workspaces/${workspaceId}/documents/${file.id}/download`, file.filename)}>Original</Button>
                  <Button size="small" kind="danger" disabled={action.busy} onClick={()=>remove(file)}>Delete</Button>
@@ -113,6 +113,7 @@ export function JDPage(){
   const [editingDraftId,setEditingDraftId]=useState<string|null>(null);
   const [dirty,setDirty]=useState(false);
   const [reloadCount,reloadDraft]=useState(0);
+  const [editingApproved,setEditingApproved]=useState(false);
 
   const reloadRequested=useRef(false);
   const lastLoad=useRef(0);
@@ -265,7 +266,56 @@ export function JDPage(){
       <Button onClick={()=>{startDistinctIntent(workspaceId,'jd_extract');action.setNotice('A separate extraction intent has been created. Click Extract to submit.') }}>
         New independent extraction</Button>
       <ActionLink to={workspacePath(workspaceId,'uploads')}>Upload additional JD</ActionLink></div></Panel>
-    {data.draft?<Panel className="review-panel"><div className="card-header"><h2>Review requirement meaning</h2><Status value={'Draft '+data.draft.revision}/></div>
+    {data.approved && !editingApproved ? (
+      <Panel className="review-panel">
+        <div className="jd-approved-hero">
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ color: 'var(--brand-green)' }}><CheckCircleIcon size={20} /></span>
+              <strong style={{ fontSize: 16 }}>Approved Job Description · Revision {data.approved.revision} (Frozen)</strong>
+            </div>
+            <p className="small text-muted" style={{ margin: '4px 0 0 28px' }}>
+              {data.approved.body.requirements.length} employer requirements certified and locked for Protocol 58 scoring. Existing jobs retain this revision.
+            </p>
+          </div>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <Button size="small" onClick={() => setEditingApproved(true)}>
+              Edit New Revision
+            </Button>
+            <ActionLink to={workspacePath(workspaceId, 'weights')} kind="primary" size="small">
+              View Scoring Weights →
+            </ActionLink>
+          </div>
+        </div>
+
+        <div className="jd-approved-tag-grid">
+          {data.approved.body.requirements.map((req, idx) => (
+            <div key={req.requirement_id || idx} className="jd-approved-tag-card">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span className="mono small font-bold" style={{ color: 'var(--brand-green)' }}>{req.requirement_id || `REQ-${idx + 1}`}</span>
+                <Status value={req.priority} />
+              </div>
+              <strong style={{ fontSize: 13, lineHeight: 1.4 }}>{cleanReqTitle(req.requirement_id, req.name)}</strong>
+              <span className="small text-muted" style={{ textTransform: 'capitalize' }}>
+                Type: {(req as { kind?: string; type?: string }).kind || (req as { kind?: string; type?: string }).type || 'skill'}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Panel>
+    ) : data.draft ? (
+      <Panel className="review-panel">
+        <div className="card-header">
+          <h2>Review requirement meaning</h2>
+          <div className="row" style={{ gap: 6 }}>
+            {data.approved ? (
+              <Button size="small" onClick={() => setEditingApproved(false)}>
+                Cancel & View Approved JD
+              </Button>
+            ) : null}
+            <Status value={'Draft ' + data.draft.revision} />
+          </div>
+        </div>
      <p>Required, Preferred and unresolved priorities must reflect employer wording. Experience and education restrictions and compound AND/OR obligations stay source-bound.</p>
      {draftRows.map((row,index)=><div className="jd-criterion-card why" key={row._clientKey}>
        <div className="card-header"><strong>{row.ID||'NEW'} · Requirement {index+1}</strong><Status value={row.Priority}/></div>
@@ -322,7 +372,10 @@ export function JDPage(){
            Approved revision {data.approved.revision}: {data.approved.body.requirements.length} frozen criteria. Existing jobs retain the revision they started with.
          </Message>
        ) : null}
-    </Panel>:<div style={{marginTop:18}}><Blank title="No extracted JD draft" description="Choose a source, then use the worker to extract employer requirements."/></div>}
+        </Panel>
+    ) : (
+      <div style={{marginTop:18}}><Blank title="No extracted JD draft" description="Choose a source, then use the worker to extract employer requirements."/></div>
+    )}
   </>;
 }
 
@@ -615,11 +668,39 @@ export function AssessmentPage(){
   return <><PageHeader title="New candidate assessment" description="Submit a bounded batch with frozen JD meaning and model settings. The worker runs independently of your browser."/>
     <Feedback error={action.error} notice={action.notice}/><div className="split">
     <Panel><div className="card-header"><h2>Candidate CVs</h2><Status value={`${selected.length} selected`}/></div>
-      {cvs.length?cvs.map(doc=><label className="step row" key={doc.id}>
-        <input type="checkbox" checked={selected.includes(doc.id)} onChange={e=>setSelected(previous=>e.target.checked?
-           [...new Set([...previous,doc.id])]:previous.filter(id=>id!==doc.id))}/>
-        <span><strong>{doc.filename}</strong><small className="mono">{doc.id.slice(0,12)}</small></span>
-      </label>):<Blank title="No CVs yet" description="Upload one or more candidate documents before creating an assessment."/>}
+      {cvs.length ? (
+        <div className="candidate-selection-list">
+          {cvs.map(doc => {
+            const isChecked = selected.includes(doc.id);
+            return (
+              <div
+                key={doc.id}
+                className={`candidate-select-card ${isChecked ? 'selected' : ''}`}
+                onClick={() => setSelected(prev => isChecked ? prev.filter(id => id !== doc.id) : [...new Set([...prev, doc.id])])}
+                role="checkbox"
+                aria-checked={isChecked}
+                tabIndex={0}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelected(prev => isChecked ? prev.filter(id => id !== doc.id) : [...new Set([...prev, doc.id])]);
+                  }
+                }}
+              >
+                <div className={`custom-checkbox-box ${isChecked ? 'checked' : ''}`}>
+                  {isChecked ? <CheckIcon size={12} style={{ strokeWidth: 3 }} /> : null}
+                </div>
+                <div className="candidate-card-info">
+                  <span className="candidate-card-name">{doc.filename}</span>
+                  <span className="candidate-card-id mono">{doc.id.slice(0, 12)} · {(doc.byte_size / 1024).toFixed(1)} KB</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <Blank title="No CVs yet" description="Upload one or more candidate documents before creating an assessment."/>
+      )}
       <div className="toolbar" style={{marginTop:14}}><Button size="small" onClick={()=>setSelected(cvs.map(c=>c.id))}>Select all</Button>
         <Button size="small" onClick={()=>setSelected([])}>Clear</Button></div>
     </Panel><div className="stack"><Panel><h2>Assessment configuration</h2>

@@ -24,7 +24,13 @@ const ranking=z.object({candidate_index:z.number(),candidate_id:z.string(),candi
   experience:z.string(),education:z.string(),review:z.string(),rank:z.number().nullable(),
   breakdown:z.record(z.string(),z.unknown()),
   placement_reason:z.string().nullable().optional(),
-  score_gap:z.number().nullable().optional()});
+  structured_reasoning:z.record(z.string(),z.any()).nullable().optional(),
+  score_gap:z.number().nullable().optional(),
+  evaluation_mode:z.string().nullable().optional(),
+  score_basis:z.string().nullable().optional(),
+  tier:z.number().optional().default(1),
+  tier_label:z.string().optional().default('Tier 1 · Eligible'),
+  missing_knockouts:z.array(z.string()).optional().default([])});
 const exportRecord=z.object({id:z.string(),job_id:z.string(),workspace_id:z.string(),
   weight_revision:z.number(),result_revision:z.number(),size:z.number(),created:z.string()});
 const historicalRecord=z.object({id:z.string(),workspace_id:z.string(),source_name:z.string(),
@@ -109,6 +115,11 @@ const focusedReview=z.object({
   new_verdict:z.string(),explanation:z.string(),result_revision:z.number(),
   citations:z.array(z.record(z.string(),z.unknown())).default([])
 });
+const candidateOverride=z.object({
+  candidate_id:z.string(),requirement_id:z.string(),prior_verdict:z.string(),
+  override_verdict:z.string(),audit_reason:z.string(),result_revision:z.number(),
+  updated:z.string()
+});
 const reviewHistoryItem=z.object({
   id:z.string(),job_id:z.string(),candidate_id:z.string(),requirement_id:z.string(),
   prior_verdict:z.string(),new_verdict:z.string(),explanation:z.string(),
@@ -153,6 +164,7 @@ export type CandidateDetail=z.infer<typeof candidateDetail>;
 export type ExportRecord=z.infer<typeof exportRecord>;
 export type HistoricalRecord=z.infer<typeof historicalRecord>;
 export type FocusedReview=z.infer<typeof focusedReview>;
+export type CandidateOverride=z.infer<typeof candidateOverride>;
 export type ReviewHistoryItem=z.infer<typeof reviewHistoryItem>;
 export type SemanticShadow=z.infer<typeof semanticShadow>;
 export type JobUsage=z.infer<typeof jobUsage>;
@@ -336,6 +348,10 @@ export const client={
   runFocusedReview:async(id:string,jid:string,docId:string,reqId:string,provider?:string,useLlm?:boolean,expectedResultRevision?:number):Promise<FocusedReview>=>
     focusedReview.parse(await request(jpath(id,jid)+'/candidates/'+encodeURIComponent(docId)+'/focused-review',{
       method:'POST',body:{requirement_id:reqId,provider,use_llm:useLlm,expected_result_revision:expectedResultRevision}
+    })),
+  overrideCandidateRequirement:async(id:string,jid:string,docId:string,reqId:string,overrideVerdict:string,auditReason:string,reviewerName?:string,expectedResultRevision?:number):Promise<CandidateOverride>=>
+    candidateOverride.parse(await request(jpath(id,jid)+'/candidates/'+encodeURIComponent(docId)+'/override',{
+      method:'POST',body:{requirement_id:reqId,override_verdict:overrideVerdict,audit_reason:auditReason,reviewer_name:reviewerName,expected_result_revision:expectedResultRevision}
     })),
   getReviewHistory:async(id:string,jid:string,docId:string):Promise<ReviewHistoryItem[]>=>
     z.object({items:z.array(reviewHistoryItem)}).parse(

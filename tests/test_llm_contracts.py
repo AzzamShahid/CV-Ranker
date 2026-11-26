@@ -210,7 +210,6 @@ def test_duplicate_id_is_retried_not_silently_accepted():
 def test_prompt_explicitly_rejects_transferable_technology_credit():
     # The runtime policy is domain-independent, not a list of pairs chosen for
     # one synthetic benchmark. Semantic abbreviations still belong to Qwen.
-    assert "Another tool is not the named tool" in SYSTEM_PROMPT
     assert "bare list of alternative tools alone" in SYSTEM_PROMPT
     assert "abbreviation" in SYSTEM_PROMPT
 

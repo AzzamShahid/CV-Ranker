@@ -146,7 +146,7 @@ def test_prompt_contract_prevents_relation_inflation_without_more_calls():
     assert "related words" in UNIFIED_PROMPT.casefold()
     assert "TRANSFERABLE" not in UNIFIED_PROMPT  # canonical JSON is lower-case
     assert "transferable" in UNIFIED_PROMPT
-    assert "another tool is not the named tool" in UNIFIED_PROMPT.casefold()
+    assert "unambiguous names for the same concept" in UNIFIED_PROMPT.casefold()
     assert "Examples are not automatically extra mandatory criteria" in UNIFIED_PROMPT
     assert "Accept equivalent wording" in UNIFIED_PROMPT
     assert "Keep the explanation consistent with the cited text and verdict" in UNIFIED_PROMPT

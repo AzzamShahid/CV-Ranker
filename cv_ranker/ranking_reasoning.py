@@ -54,9 +54,20 @@ def _reader_reason(value: str) -> str:
     return clean.strip()
 
 
+def _clean_title(name: str) -> str:
+    """Extract a concise title from requirement name (before colon or up to 60 chars)."""
+    if not name:
+        return ""
+    if ":" in name:
+        part = name.split(":", 1)[0].strip()
+        if len(part) >= 4:
+            return part
+    return name[:60].rsplit(" ", 1)[0] if len(name) > 60 else name
+
+
 def _criterion_preview(items: list[dict], *, limit: int = 3) -> str:
-    names = [item["requirement"] for item in items[:limit]]
-    return ", ".join(names)
+    names = [_clean_title(item["requirement"]) for item in items[:limit]]
+    return ", ".join(n for n in names if n)
 
 
 def candidate_reasoning(
@@ -191,6 +202,24 @@ def comparative_reasoning(report: RankingReport, weights: ScoreWeights,
                     for i in range(len(report.candidates))}
     ranked = [row for row in rows if row["rank"] is not None]
     if not ranked:
+        provisional_with_floor = [
+            dict(row) for row in rows
+            if row.get("provisional") and row.get("verified_floor") is not None
+        ]
+        if provisional_with_floor:
+            provisional_with_floor.sort(key=lambda r: -(r.get("verified_floor") or 0))
+            last_floor = None
+            last_p_rank = 0
+            for pos, r in enumerate(provisional_with_floor, 1):
+                floor = r.get("verified_floor")
+                if floor != last_floor:
+                    last_p_rank = pos
+                    last_floor = floor
+                r["rank"] = last_p_rank
+                r["weighted_score"] = floor
+            ranked = provisional_with_floor
+
+    if not ranked:
         for explanation in explanations.values():
             pending = [item["requirement"] for item in explanation["criteria"]
                        if item["decision"] in {"Unverified", "Assessment incomplete"}]
@@ -262,6 +291,19 @@ def comparative_reasoning(report: RankingReport, weights: ScoreWeights,
                    + _criterion_preview(explanation["gaps"], limit=2) + "."
                    if explanation["gaps"] else
                    "Their position follows the verified scoring contributions."))
+        diff = by_other.get(row["candidate_index"], {})
+        leading = diff.get("top_candidate_advantages", [])
+        own = diff.get("other_candidate_advantages", [])
+        explanation["structured_reasoning"] = {
+            "rank": row["rank"],
+            "score": row["weighted_score"],
+            "is_top": row["rank"] == 1,
+            "score_gap": round(diff.get("score_gap", 0.0), 2) if row["rank"] != 1 else 0.0,
+            "strengths": [_clean_title(item["requirement"]) for item in explanation.get("strengths", [])[:4]],
+            "leader_advantages": [_clean_title(item["requirement"]) for item in leading[:3]],
+            "candidate_advantages": [_clean_title(item["requirement"]) for item in own[:3]],
+            "key_gaps": [_clean_title(item["requirement"]) for item in explanation.get("gaps", [])[:3]],
+        }
         if row.get("provisional"):
             explanation["placement_reason"] = (
                 f"Official rank withheld. Provisional verified-credit floor "

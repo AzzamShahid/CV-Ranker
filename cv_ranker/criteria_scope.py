@@ -24,32 +24,28 @@ _EXPLICIT_SCOPE = re.compile(
     re.I,
 )
 
-_UNSTATED_WORK_OBJECTION = re.compile(
-    r"\b(?:not|no|never|without|lack(?:s|ed|ing)?|insufficient|"
-    r"fails?\s+to|does(?:n['’]?t|\s+not)|did(?:n['’]?t|\s+not)|"
-    r"is(?:n['’]?t|\s+not)|was(?:n['’]?t|\s+not))\b"
-    r"[^.!?]{0,145}\b(?:professional\s+(?:experience|work|practice|use|application|evidence)|"
-    r"work[ -]history|experience\s+(?:section|history)|"
-    r"used\s+in\s+(?:a\s+)?professional\s+(?:role|setting|project)|"
-    r"production\s+(?:use|deployment|context|experience)|"
-    r"commercial\s+(?:deployment|project|experience)|"
-    r"hands[ -]on\s+(?:project|experience|application))\b",
+_ACKNOWLEDGES_SKILL_EVIDENCE = re.compile(
+    r"\b(?:used|uses|using|built|trained|implemented|developed|applied|created|"
+    r"learned|learning|studied|studying|completed|participated\s+in|"
+    r"lists?|listed|mentions?|mentioned|stated?|coursework|thesis|academic|"
+    r"university|college|personal\s+projects?|projects?|research|pilots?|"
+    r"skills?\s+(?:section|list)|experience\s+with)\b",
     re.I,
 )
 
-# Model phrasing changes across providers: "not shown in employment" and
-# "not applied on a project" express the same invented evidence threshold as
-# "not demonstrated in professional experience". These are scope words, NOT
-# candidate skills, platform names, or domain-specific matching rules.
-_WORK_APPLICATION_OBJECTION = re.compile(
-    r"\b(?:not|no|never|without|lack(?:s|ed|ing)?|missing|insufficient|"
-    r"fails?\s+to|cannot|can['’]?t|does(?:n['’]?t|\s+not)|"
-    r"did(?:n['’]?t|\s+not)|is(?:n['’]?t|\s+not)|was(?:n['’]?t|\s+not))\b"
-    r"[^.!?]{0,150}\b(?:professional|work(?:place)?|employment|job|career|"
-    r"experience|production|project|deployment|applied|practical|"
-    r"commercial|real[ -]world)\b",
+_REJECTS_COMMERCIAL_EMPLOYMENT = re.compile(
+    r"\b(?:lack(?:s|ed|ing)?|no|not|never|without|missing|fails?\s+to|"
+    r"does(?:n['’]?t|\s+not)|did(?:n['’]?t|\s+not))\s+[^.!?]{0,80}"
+    r"\b(?:commercial|paid|full[ -]time|corporate|enterprise|production[ -]grade|"
+    r"production|deployment|deployed|"
+    r"professional\s+(?:employment|workplace|work|experience|role|setting|job)|"
+    r"work\s+history|employment\s+history)\b",
     re.I,
 )
+
+# Narrowed work-application objection: only fires when skill evidence is acknowledged
+# AND rejected solely for lacking commercial/paid/full-time employment.
+_WORK_APPLICATION_OBJECTION = _REJECTS_COMMERCIAL_EMPLOYMENT
 
 
 def ordinary_named_skill(req: ValidatedRequirement) -> bool:
@@ -78,5 +74,5 @@ def unstated_work_objection(req: ValidatedRequirement, reason: str) -> bool:
                  r"(?:experience|use|deployment)\s+(?:is|was)\s+not\s+required\b",
                  reason, re.I):
         return False
-    return bool(_UNSTATED_WORK_OBJECTION.search(reason)
-                or _WORK_APPLICATION_OBJECTION.search(reason))
+    return bool(_ACKNOWLEDGES_SKILL_EVIDENCE.search(reason)
+                and _REJECTS_COMMERCIAL_EMPLOYMENT.search(reason))

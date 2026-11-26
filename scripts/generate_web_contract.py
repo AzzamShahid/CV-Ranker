@@ -93,12 +93,14 @@ def main():
     spec=ROOT/'backend'/'openapi.generated.json'
     json_text=json.dumps(schema,sort_keys=True,indent=2,ensure_ascii=False)+'\n'
     if args.check:
-        if not dest.is_file() or dest.read_text()!=typescript or spec.read_text()!=json_text:
+        dest_text = dest.read_text(encoding='utf-8').replace('\r\n', '\n') if dest.is_file() else ''
+        spec_text = spec.read_text(encoding='utf-8').replace('\r\n', '\n') if spec.is_file() else ''
+        if dest_text != typescript.replace('\r\n', '\n') or spec_text != json_text.replace('\r\n', '\n'):
             raise SystemExit('OpenAPI/client drift. Re-run python scripts/generate_web_contract.py')
         print('OpenAPI and client DTOs match the API')
     else:
-        dest.write_text(typescript)
-        spec.write_text(json_text)
+        dest.write_text(typescript, encoding='utf-8', newline='\n')
+        spec.write_text(json_text, encoding='utf-8', newline='\n')
         print(f'Generated {len(schema["paths"])} API paths, {len(schema["components"]["schemas"])} DTOs')
 
 

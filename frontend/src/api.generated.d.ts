@@ -17,6 +17,22 @@ declare namespace TextileHRApi {
     "requirements": (TextileHRApi.FrozenRequirementDTO)[];
     "ranking_reasoning"?: TextileHRApi.CandidateRankingReasoningDTO | null;
   }
+  interface CandidateOverrideDTO {
+    "candidate_id": string;
+    "requirement_id": string;
+    "prior_verdict": string;
+    "override_verdict": string;
+    "audit_reason": string;
+    "result_revision": number;
+    "updated": string;
+  }
+  interface CandidateOverrideRequest {
+    "requirement_id": string;
+    "override_verdict": "Found" | "Not Found" | "Transferable";
+    "audit_reason": string;
+    "reviewer_name"?: string | null;
+    "expected_result_revision"?: number | null;
+  }
   interface CandidateRankingReasoningDTO {
     "summary"?: string;
     "placement_reason"?: string;
@@ -265,9 +281,15 @@ declare namespace TextileHRApi {
     "education": string;
     "review": string;
     "rank": number | null;
+    "tier"?: number;
+    "tier_label"?: string;
+    "missing_knockouts"?: (string)[];
     "breakdown": Record<string,unknown>;
     "placement_reason"?: string | null;
+    "structured_reasoning"?: Record<string,unknown> | null;
     "score_gap"?: number | null;
+    "evaluation_mode"?: string | null;
+    "score_basis"?: string | null;
   }
   interface RankingsDTO {
     "items": (TextileHRApi.RankingDTO)[];
@@ -401,6 +423,7 @@ declare namespace TextileHRApi {
     "revision": number;
     "created": string;
     "updated": string;
+    "owner_id"?: string;
   }
   interface WorkspaceDelete {
     "confirmation": "DELETE WORKSPACE";
@@ -409,7 +432,7 @@ declare namespace TextileHRApi {
     "items": (TextileHRApi.WorkspaceDTO)[];
   }
   type HttpMethod = "get" | "post" | "put" | "patch" | "delete";
-  type ApiPath = "/api/v1/health" | "/api/v1/session" | "/api/v1/settings" | "/api/v1/workspaces" | "/api/v1/workspaces/{workspace_id}" | "/api/v1/workspaces/{workspace_id}/assessment-jobs" | "/api/v1/workspaces/{workspace_id}/documents" | "/api/v1/workspaces/{workspace_id}/documents/{document_id}" | "/api/v1/workspaces/{workspace_id}/documents/{document_id}/download" | "/api/v1/workspaces/{workspace_id}/exports" | "/api/v1/workspaces/{workspace_id}/exports/{export_id}" | "/api/v1/workspaces/{workspace_id}/exports/{export_id}/download" | "/api/v1/workspaces/{workspace_id}/historical-reports" | "/api/v1/workspaces/{workspace_id}/historical-reports/{report_id}" | "/api/v1/workspaces/{workspace_id}/jd" | "/api/v1/workspaces/{workspace_id}/jd/approve" | "/api/v1/workspaces/{workspace_id}/jd/drafts/{draft_id}" | "/api/v1/workspaces/{workspace_id}/jd/extraction-jobs" | "/api/v1/workspaces/{workspace_id}/jobs" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/cancel" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/focused-review" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/review-history" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/weighted" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/event-history" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/events" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/exports" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/rankings" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/resolve-unknown" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/resume" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/semantic-shadow" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/usage" | "/api/v1/workspaces/{workspace_id}/retention" | "/api/v1/workspaces/{workspace_id}/retention/purge" | "/api/v1/workspaces/{workspace_id}/submissions/{intent_key}" | "/api/v1/workspaces/{workspace_id}/weights" | "/api/v1/workspaces/{workspace_id}/weights/rebalance";
+  type ApiPath = "/api/v1/health" | "/api/v1/session" | "/api/v1/settings" | "/api/v1/workspaces" | "/api/v1/workspaces/{workspace_id}" | "/api/v1/workspaces/{workspace_id}/assessment-jobs" | "/api/v1/workspaces/{workspace_id}/documents" | "/api/v1/workspaces/{workspace_id}/documents/{document_id}" | "/api/v1/workspaces/{workspace_id}/documents/{document_id}/download" | "/api/v1/workspaces/{workspace_id}/exports" | "/api/v1/workspaces/{workspace_id}/exports/{export_id}" | "/api/v1/workspaces/{workspace_id}/exports/{export_id}/download" | "/api/v1/workspaces/{workspace_id}/historical-reports" | "/api/v1/workspaces/{workspace_id}/historical-reports/{report_id}" | "/api/v1/workspaces/{workspace_id}/jd" | "/api/v1/workspaces/{workspace_id}/jd/approve" | "/api/v1/workspaces/{workspace_id}/jd/drafts/{draft_id}" | "/api/v1/workspaces/{workspace_id}/jd/extraction-jobs" | "/api/v1/workspaces/{workspace_id}/jobs" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/cancel" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/focused-review" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/override" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/review-history" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/weighted" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/event-history" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/events" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/exports" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/rankings" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/resolve-unknown" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/resume" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/semantic-shadow" | "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/usage" | "/api/v1/workspaces/{workspace_id}/retention" | "/api/v1/workspaces/{workspace_id}/retention/purge" | "/api/v1/workspaces/{workspace_id}/submissions/{intent_key}" | "/api/v1/workspaces/{workspace_id}/weights" | "/api/v1/workspaces/{workspace_id}/weights/rebalance";
   interface Operations {
     "health_api_v1_health_get": { method:"get"; path:"/api/v1/health"; response:unknown };
     "bootstrap_api_v1_session_get": { method:"get"; path:"/api/v1/session"; response:unknown };
@@ -440,6 +463,7 @@ declare namespace TextileHRApi {
     "cancel_job_api_v1_workspaces__workspace_id__jobs__job_id__cancel_post": { method:"post"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/cancel"; response:TextileHRApi.JobSnapshotDTO };
     "candidate_detail_api_v1_workspaces__workspace_id__jobs__job_id__candidates__doc_id__get": { method:"get"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}"; response:TextileHRApi.CandidateDetailDTO };
     "run_focused_review_api_v1_workspaces__workspace_id__jobs__job_id__candidates__doc_id__focused_review_post": { method:"post"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/focused-review"; response:TextileHRApi.FocusedReviewDTO };
+    "override_candidate_requirement_api_v1_workspaces__workspace_id__jobs__job_id__candidates__doc_id__override_post": { method:"post"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/override"; response:TextileHRApi.CandidateOverrideDTO };
     "review_history_api_v1_workspaces__workspace_id__jobs__job_id__candidates__doc_id__review_history_get": { method:"get"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/review-history"; response:TextileHRApi.ReviewHistoryDTO };
     "weighted_candidate_api_v1_workspaces__workspace_id__jobs__job_id__candidates__doc_id__weighted_get": { method:"get"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/weighted"; response:TextileHRApi.CandidateWeightedDTO };
     "event_history_api_v1_workspaces__workspace_id__jobs__job_id__event_history_get": { method:"get"; path:"/api/v1/workspaces/{workspace_id}/jobs/{job_id}/event-history"; response:TextileHRApi.JobEventsDTO };

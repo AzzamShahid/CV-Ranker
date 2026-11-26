@@ -32,3 +32,9 @@ frontend/.jdyears-test/
 frontend/.jdrows-test/
 frontend/.test-dist/
 frontend/dist/
+
+# Runtime database and session secrets
+cv_eval.db
+data/storage.db/
+*.bin
+

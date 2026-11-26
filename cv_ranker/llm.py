@@ -550,7 +550,11 @@ class OpenRouterStructuredLLM(StructuredLLM):
                     # *strategy*, not the number of permitted HTTP attempts.
                     if response_mode == "json_schema":
                         response_mode = "json_object"
-                    correction = "\n\n" + pf.OPENROUTER_STRUCTURAL_CORRECTION_SUFFIX
+                    detail = _safe_structural_detail(exc)
+                    correction = (
+                        "\n\n" + pf.OPENROUTER_STRUCTURAL_CORRECTION_SUFFIX +
+                        (f"\nDiagnostic validation error details: {detail}" if detail else "")
+                    )
         error = (f"OpenRouter structured call failed after at most {attempts} "
                  f"attempt(s): {last_error}")
         if structured_failure and not self.disabled_reason:

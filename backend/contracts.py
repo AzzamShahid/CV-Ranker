@@ -13,6 +13,7 @@ class WorkspaceDTO(PublicDTO):
     revision: int
     created: str
     updated: str
+    owner_id: str = "local_operator"
 
 class WorkspacesDTO(PublicDTO):
     items: list[WorkspaceDTO]
@@ -120,9 +121,15 @@ class RankingDTO(PublicDTO):
     education: str
     review: str
     rank: int | None
+    tier: int = 1
+    tier_label: str = "Tier 1 · Eligible"
+    missing_knockouts: list[str] = Field(default_factory=list)
     breakdown: dict[str,Any]
     placement_reason: str | None = None
+    structured_reasoning: dict[str, Any] | None = None
     score_gap: float | None = None
+    evaluation_mode: str | None = None
+    score_basis: str | None = None
 
 class RankingsDTO(PublicDTO):
     items: list[RankingDTO]
@@ -309,6 +316,23 @@ class FocusedReviewDTO(PublicDTO):
     explanation: str
     result_revision: int
     citations: list[dict[str, Any]] = Field(default_factory=list)
+
+class CandidateOverrideRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    requirement_id: str = Field(min_length=1)
+    override_verdict: Literal['Found', 'Not Found', 'Transferable']
+    audit_reason: str = Field(min_length=10)
+    reviewer_name: str | None = 'Recruiter'
+    expected_result_revision: int | None = None
+
+class CandidateOverrideDTO(PublicDTO):
+    candidate_id: str
+    requirement_id: str
+    prior_verdict: str
+    override_verdict: str
+    audit_reason: str
+    result_revision: int
+    updated: str
 
 class ReviewHistoryItemDTO(PublicDTO):
     id: str

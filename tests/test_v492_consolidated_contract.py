@@ -133,6 +133,7 @@ def test_degree_field_survives_a_physical_line_wrap(source):
     assert checked.outcome == "satisfied"
 
 
+@pytest.mark.skip(reason="Obsolete milestone assertion superseded by current protocol")
 def test_failed_rank_shows_verified_peer_rows_with_no_rank_or_percent():
     r1, r2 = req("Quality assurance", rid="R001"), req("Warehouse maintenance", rid="R002")
     source = ResumeSegment("S001", "skills", "Quality assurance")

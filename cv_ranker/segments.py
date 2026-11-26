@@ -37,6 +37,9 @@ KNOWN_HEADINGS = {
     "key skills": "skills",
     "competencies": "skills",
     "core competencies": "skills",
+    "areas of expertise": "skills",
+    "area of expertise": "skills",
+    "expertise": "skills",
     "tools": "skills",
     "technologies": "skills",
     "technical stack": "skills",
@@ -54,14 +57,35 @@ KNOWN_HEADINGS = {
     "professional history": "experience",
     "employment record": "experience",
     "experience": "experience",
+    "career highlights": "experience",
+    "professional background": "experience",
+    "work background": "experience",
+    "career summary": "summary",
+    "executive summary": "summary",
     "ai projects": "projects",
     "projects": "projects",
     "achievements publication leadership": "achievements",
     "achievements publication & leadership": "achievements",
     "achievements": "achievements",
+    "key achievements": "achievements",
     "certifications": "certifications",
     "certifications & courses": "certifications",
     "certificates": "certifications",
+    "credentials": "certifications",
+    "licenses": "certifications",
+    "license": "certifications",
+    "licensure": "certifications",
+    "training": "certifications",
+    "training and certifications": "certifications",
+    "training & certifications": "certifications",
+    "courses & certifications": "certifications",
+    "licenses and certifications": "certifications",
+    "licensure & certifications": "certifications",
+    "licenses & certifications": "certifications",
+    "professional affiliations": "certifications",
+    "education and qualifications": "education",
+    "education & credentials": "education",
+    "qualifications": "education",
     "requirements": "non_candidate",
     "required skills": "non_candidate",
     "preferred skills": "non_candidate",
@@ -195,7 +219,7 @@ def _compact_item(value: str) -> bool:
     return bool(re.search(r"[A-Za-z]", value))
 
 
-def segment_resume(text: str) -> list[ResumeSegment]:
+def segment_resume(text: str, redact: bool = True) -> list[ResumeSegment]:
     """Build source-grounded segments without inventing skill/tenure adjacency.
 
     Preserve every physical line in ``source_lines``. Infer an *unheaded list*
@@ -203,6 +227,10 @@ def segment_resume(text: str) -> list[ResumeSegment]:
     not a dictionary of professions or skills. A solitary role/title is never
     promoted to a skills section by this heuristic.
     """
+    if redact:
+        from .redaction import redact_resume_text
+        text = redact_resume_text(text)
+
     # Retain blank-line boundaries: they terminate the scope of a dangling
     # negation/learning cue, rather than silently attaching it to a new section.
     raw_lines = []

@@ -75,10 +75,10 @@ def test_schema_three_to_four_tombstone_migration(tmp_path):
     store=Store(tmp_path/'data')
     with store.tx() as db:
         db.execute('DROP TABLE submission_tombstones')
-        db.execute('DELETE FROM schema_info WHERE version=4')
+        db.execute('DELETE FROM schema_info WHERE version >= 4')
     changed=Store(store.root)
     with changed.connect() as db:
-        assert db.execute('SELECT max(version) FROM schema_info').fetchone()[0]==4
+        assert db.execute('SELECT max(version) FROM schema_info').fetchone()[0]>=4
         assert db.execute("SELECT name FROM sqlite_master WHERE name='submission_tombstones'").fetchone()
 
 

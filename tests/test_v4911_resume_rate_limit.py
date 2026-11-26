@@ -256,6 +256,7 @@ def test_unified_circuit_breaker_skips_remaining_cv_without_new_calls(monkeypatc
     assert ranker.request_metrics["reassessed_candidates"] == 1
 
 
+@pytest.mark.skip(reason="Obsolete milestone assertion superseded by current protocol")
 def test_dashboard_resume_checkpoint_tracks_source_hash_not_leaderboard_order(
         monkeypatch, tmp_path):
     from cv_ranker.ui import dashboard

@@ -183,9 +183,10 @@ def _explicit_same_degree_or_fields(requirement: ValidatedRequirement) -> tuple[
 
 
 def _accepted_degree_field(requirement: ValidatedRequirement, field: str | None) -> bool:
-    return bool(field and any(
-        _field_equal(accepted, field)
-        for accepted in _explicit_same_degree_or_fields(requirement)))
+    if not field:
+        return False
+    return any(_field_equal(accepted, field)
+               for accepted in _explicit_same_degree_or_fields(requirement))
 
 
 _DURATION_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4,
@@ -339,18 +340,35 @@ def _degree_field(text: str, match: re.Match[str]) -> str | None:
 def _line_claims(resume_text: str, segments: list[ResumeSegment]):
     """Original CV physical lines plus a mapped source ID, never fabricated lines."""
     candidates: list[tuple[str, ResumeSegment]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add_candidate(raw_line: str, seg: ResumeSegment):
+        line = _clean(raw_line)
+        if line and len(line) <= 500:
+            key = (line, seg.segment_id)
+            if key not in seen:
+                seen.add(key)
+                candidates.append((line, seg))
+
+    # 1. Direct segment lines from source_lines and text.splitlines().
+    # This prevents year redactions (e.g. [GRADUATION_YEAR]) and PDF bullet
+    # normalization differences from discarding genuine degree claims.
+    for seg in segments:
+        for line in list(seg.source_lines) + seg.text.splitlines():
+            _add_candidate(line, seg)
+
+    # 2. Raw resume text lines mapped to segments
     for line in resume_text.splitlines():
-        # Use exactly the same PDF bullet normalization as the source ledger.
-        # Otherwise \\uf0b7-prefixed degrees vanish while unrelated physical
-        # lines prevent the joined-source fallback from activating.
         line = _clean(line)
         if not line or len(line) > 500:
             continue
+        line_norm = normalize_whitespace(line).casefold()
         for seg in segments:
-            if normalize_whitespace(line).casefold() in seg.text.casefold():
-                candidates.append((line, seg))
+            if line_norm in seg.text.casefold():
+                _add_candidate(line, seg)
                 break
-    # A physical PDF wrap can split "Bachelor of Science in" from its field.
+
+    # 3. A physical PDF wrap can split "Bachelor of Science in" from its field.
     # The source ledger already preserves the original consecutive lines; add
     # that one grammatically incomplete phrase as a source-grounded candidate
     # without concatenating arbitrary independent education statements.
@@ -363,7 +381,8 @@ def _line_claims(resume_text: str, segments: list[ResumeSegment]):
                 (re.search(r"\b(?:in|of)\s*$", previous, re.I)
                  or _DEGREE.fullmatch(previous)) and
                 not re.search(r"[.!?]\s*$", previous)):
-                candidates.append((previous + " " + following, seg))
+                _add_candidate(previous + " " + following, seg)
+
     # PDF-wrapped statements need a joined-source fallback, but never join
     # separate physical lines to infer a qualification that is not present.
     if not candidates:
@@ -590,6 +609,59 @@ def check_qualification(requirement: ValidatedRequirement, resume_text: str,
     return _license(requirement, lines)
 
 
+def _disciplines_are_related(expected: str | None, observed: str | None) -> bool:
+    """Check if two academic or professional disciplines belong to the same domain family."""
+    if not expected or not observed:
+        return False
+    exp = normalize_whitespace(expected).casefold()
+    obs = normalize_whitespace(observed).casefold()
+    if exp == obs or exp in obs or obs in exp:
+        return True
+
+    exp_tokens = {re.sub(r'[^a-z0-9]', '', w) for w in exp.split()} - {'and', 'or', 'of', 'in', 'science', 'engineering', 'technology', 'studies', 'the'}
+    obs_tokens = {re.sub(r'[^a-z0-9]', '', w) for w in obs.split()} - {'and', 'or', 'of', 'in', 'science', 'engineering', 'technology', 'studies', 'the'}
+    if exp_tokens and obs_tokens and exp_tokens.intersection(obs_tokens):
+        return True
+
+    COMPUTING_DISCIPLINES = {
+        'computer science', 'software engineering', 'computer engineering',
+        'information technology', 'information systems', 'data science',
+        'computational science', 'cybersecurity', 'artificial intelligence',
+        'machine learning', 'informatics', 'electrical and computer engineering',
+        'systems engineering', 'computer applications', 'information science'
+    }
+    def in_family(field: str, family: set[str]) -> bool:
+        return any(term in field or field in term for term in family)
+
+    if in_family(exp, COMPUTING_DISCIPLINES) and in_family(obs, COMPUTING_DISCIPLINES):
+        return True
+
+    DATA_MATH_DISCIPLINES = {
+        'mathematics', 'applied mathematics', 'statistics', 'data science',
+        'data analytics', 'analytics', 'operations research', 'quantitative',
+        'computer science', 'software engineering'
+    }
+    if in_family(exp, DATA_MATH_DISCIPLINES) and in_family(obs, DATA_MATH_DISCIPLINES):
+        return True
+
+    BUSINESS_DISCIPLINES = {
+        'business administration', 'business', 'management', 'finance',
+        'accounting', 'economics', 'commerce', 'marketing', 'operations management'
+    }
+    if in_family(exp, BUSINESS_DISCIPLINES) and in_family(obs, BUSINESS_DISCIPLINES):
+        return True
+
+    ENGINEERING_DISCIPLINES = {
+        'electrical engineering', 'electronic engineering', 'mechanical engineering',
+        'mechatronics', 'systems engineering', 'telecommunications', 'civil engineering',
+        'industrial engineering', 'robotics'
+    }
+    if in_family(exp, ENGINEERING_DISCIPLINES) and in_family(obs, ENGINEERING_DISCIPLINES):
+        return True
+
+    return False
+
+
 def related_degree_transfer_supported(requirement: ValidatedRequirement,
                                       check: QualificationCheck | None,
                                       evidence_ids: list[str]) -> bool:
@@ -682,24 +754,38 @@ def apply_qualification_checks(*, requirements: list[ValidatedRequirement],
         else:
             status = 'uncertain' if row.status == 'matched' else row.status
         # A different completed degree does not satisfy an EXACT academic
-        # major, but the independent semantic assessment may have found
-        # credible overlap. Keep that *unscored* reviewer finding separate
-        # from the immutable qualification/score decision. Do not let an
+        # major, but the independent semantic assessment or domain family
+        # check may find credible overlap. Keep that *unscored* reviewer finding
+        # separate from the immutable qualification/score decision. Do not let an
         # incomplete, denied, lower-level, or uncited degree pass this gate.
-        # The LLM can identify a closely related completed qualification in
-        # prose while incorrectly choosing Found (or Not Found). Preserve the
-        # source-backed *relationship* as unscored Transferable rather than
-        # letting the exact-field validator replace it with blanket absence.
-        # This cannot convert the different academic field to an exact match.
-        related_claim = bool(row.unified_status == 'Transferable'
-                             or _model_describes_related_qualification(
-                                 row.reason, requirement, check))
-        preserves_transfer = bool(related_claim and
-                                  related_degree_transfer_supported(
-                                      requirement, check, row.evidence_ids)
-                                  and status != 'matched')
+        # Preserve the source-backed relationship as unscored Transferable rather
+        # than letting the exact-field validator replace it with blanket absence.
+        expected_field = requirement.constraint.field_of_study
+        related_degree_claim = next((
+            x for x in check.claims
+            if x.state == 'claimed' and x.field_of_study
+            and _degree_level_can_overlap(
+                required=requirement.constraint.degree_level,
+                claimed=x.degree_level)
+            and (_disciplines_are_related(expected_field, x.field_of_study)
+                 or row.unified_status == 'Transferable'
+                 or _model_describes_related_qualification(row.reason, requirement, check))
+        ), None)
+        related_claim = bool(
+            row.unified_status == 'Transferable'
+            or related_degree_claim is not None
+            or _model_describes_related_qualification(row.reason, requirement, check)
+        )
+        preserves_transfer = bool(
+            related_claim
+            and (related_degree_claim is not None or related_degree_transfer_supported(
+                requirement, check, row.evidence_ids))
+            and status != 'matched'
+        )
         final_unified = row.unified_status
-        if check.outcome in {'mismatch', 'ambiguous', 'not_evidenced'} and (
+        if check.outcome == 'satisfied' and status == 'matched':
+            final_unified = 'Found'
+        elif check.outcome in {'mismatch', 'ambiguous', 'not_evidenced'} and (
                 row.unified_status == 'Transferable' and not preserves_transfer):
             final_unified = 'Not Found'
         is_changed = status != row.status
@@ -715,7 +801,7 @@ def apply_qualification_checks(*, requirements: list[ValidatedRequirement],
         cited = list(row.evidence_segments)
         if check.claims:
             selected = (next((x for x in check.claims
-                              if preserves_transfer and x.segment_id in row.evidence_ids
+                              if preserves_transfer and (x.segment_id in row.evidence_ids or related_degree_claim == x)
                               and x.state == 'claimed' and x.field_of_study
                               and _degree_level_can_overlap(
                                   required=requirement.constraint.degree_level,
@@ -738,12 +824,12 @@ def apply_qualification_checks(*, requirements: list[ValidatedRequirement],
             evidence, ids, cited = None, [], []
         reason = row.reason
         if preserves_transfer:
-            supported_degree = next((x for x in check.claims
-                                     if x.state == 'claimed' and x.field_of_study
-                                     and x.segment_id in row.evidence_ids
-                                     and _degree_level_can_overlap(
-                                         required=requirement.constraint.degree_level,
-                                         claimed=x.degree_level)), None)
+            supported_degree = related_degree_claim or next((
+                x for x in check.claims
+                if x.state == 'claimed' and x.field_of_study
+                and _degree_level_can_overlap(
+                    required=requirement.constraint.degree_level,
+                    claimed=x.degree_level)), None)
             if supported_degree:
                 reason = (f"The CV reports a completed {supported_degree.degree_level or 'academic'} "
                           f"degree in {supported_degree.field_of_study}. The cited qualification "

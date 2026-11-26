@@ -18,6 +18,13 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   SearchIcon,
+  AwardIcon,
+  TrendingUpIcon,
+  TrendingDownIcon,
+  CheckIcon,
+  XIcon,
+  AlertCircleIcon,
+  AlertTriangleIcon,
 } from '../components/icons';
 
 export function useSavedJob(explicitJobId?: string){
@@ -378,6 +385,19 @@ export function RankingsPage(){
         <span className="small text-muted stat-desc">{nameFilter ? 'Matching incomplete' : 'Incomplete or pending'}</span>
       </Panel>
     </div>
+    {filtered.some(r => r.provisional || r.score_status === 'Provisional' || r.score_status === 'Unavailable · incomplete') ? (
+      <div className="callout warning" style={{ marginTop: 14, marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 14px', borderRadius: 'var(--radius)', border: '1px solid var(--warning)', background: 'rgba(234, 179, 8, 0.08)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <AlertTriangleIcon size={16} />
+          <span>
+            <strong>Completed · {filtered.filter(r => r.provisional || r.score_status === 'Provisional' || r.score_status === 'Unavailable · incomplete').length} Need Review:</strong> One or more criteria could not be strictly verified and used fallback provisional floor scoring.
+          </span>
+        </div>
+        <ActionLink to={workspacePath(workspaceId, 'overview')} className="btn primary small">
+          Retry Unverified in Cockpit
+        </ActionLink>
+      </div>
+    ) : null}
     {showUsage&&usage?<Panel>
       <div className="card-header"><h2>Provider Usage & Cost Metrics</h2>
         <Button size="small" onClick={()=>setShowUsage(false)}>Close</Button></div>
@@ -444,8 +464,32 @@ export function RankingsPage(){
       {filtered.length?<div className="table-scroller"><table className="cockpit-table"><thead><tr><th>Rank</th><th>Candidate</th><th>Score</th>
        <th>Required</th><th>Preferred</th><th>Experience</th><th>Education</th><th>State</th><th>Why</th></tr></thead>
        <tbody>{filtered.map(row=><tr key={row.candidate_id} className="cockpit-table-row">
-       <td className="font-bold">{row.rank===null?'—':'#'+row.rank}</td><td><strong>{row.candidate}</strong></td>
-       <td className="font-bold mono">{row.weighted_score===null?'Not ready':row.weighted_score.toFixed(2)+'%'}</td><td>{row.required}</td>
+       <td className="font-bold">{row.rank===null?'—':'#'+row.rank}</td>
+       <td>
+         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+           <strong>{row.candidate}</strong>
+           {row.tier_label ? (
+             <span className={`badge small ${row.tier === 1 ? 'success' : row.tier === 2 ? 'warning' : 'subtle'}`} style={{ fontSize: 11, padding: '2px 6px' }}>
+               {row.tier_label}
+             </span>
+           ) : null}
+            {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+              <span className="badge danger small" style={{ fontSize: 11, padding: '2px 6px' }}>
+                Unreadable Scanned PDF
+              </span>
+            ) : null}
+         </div>
+         {row.missing_knockouts && row.missing_knockouts.length > 0 ? (
+           <div style={{ marginTop: 2, fontSize: 11, color: 'var(--brand-red, #ef4444)' }}>
+             Missing: {row.missing_knockouts.join(', ')}
+           </div>
+         ) : null}
+       </td>
+       <td className="font-bold mono">
+          {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+            <span className="badge danger small">OCR Required</span>
+          ) : row.weighted_score === null ? 'Not ready' : row.weighted_score.toFixed(2) + '%'}
+        </td><td>{row.required}</td>
        <td>{row.preferred}</td><td>{row.experience}</td><td>{row.education}</td><td><Status value={row.score_status}/></td>
        <td><ActionLink to={workspacePath(workspaceId,'candidate',{jobId:job.id,candidateId:row.candidate_id})}>Why <ArrowRightIcon size={12} style={{marginLeft:3}} /></ActionLink></td>
        </tr>)}</tbody></table></div>:<Blank title="No matching results" description="Try a different filter or review job progress."/>}
@@ -475,25 +519,139 @@ export function RankingsPage(){
         <div className="stack" style={{ gap: 12, marginTop: 14 }}>
           {filtered.map(row => (
             <div key={row.candidate_id} className="why" style={{ margin: 0, padding: '14px 18px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <span className="num" style={{ padding: '3px 8px', fontSize: 13, fontWeight: 700, borderRadius: 6 }}>
                     {row.rank === null ? '—' : `#${row.rank}`}
                   </span>
                   <strong style={{ fontSize: 14 }}>{row.candidate}</strong>
+                  {row.tier === 1 ? (
+                    <span className="badge success small">Tier 1 · Knockouts Met</span>
+                  ) : row.tier === 2 ? (
+                    <span className="badge warning small">Tier 2 · Review Ambiguous</span>
+                  ) : (
+                    <span className="badge danger small">Tier 3 · Missing Knockout</span>
+                  )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <strong style={{ fontSize: 14, color: 'var(--brand-green)' }}>
-                    {row.weighted_score === null ? 'Not ready' : `${row.weighted_score.toFixed(2)}%`}
+                  <strong style={{ fontSize: 14, color: row.evaluation_mode === 'unreadable_scanned_pdf' ? 'var(--brand-red, #ef4444)' : 'var(--brand-green)' }}>
+                    {row.evaluation_mode === 'unreadable_scanned_pdf' ? 'OCR Required' : row.weighted_score === null ? 'Not ready' : `${row.weighted_score.toFixed(2)}%`}
                   </strong>
                   <ActionLink size="small" to={workspacePath(workspaceId, 'candidate', { jobId: job.id, candidateId: row.candidate_id })}>
-                    Why <ArrowRightIcon size={12} style={{ marginLeft: 3 }} />
+                    Inspect <ArrowRightIcon size={12} style={{ marginLeft: 3 }} />
                   </ActionLink>
                 </div>
               </div>
-              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
-                {row.placement_reason || 'Verified match score under approved employer priorities.'}
-              </p>
+
+              {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+                <div className="why-delta-card" style={{ borderColor: 'var(--brand-red, #ef4444)' }}>
+                  <div className="why-delta-row">
+                    <span className="why-delta-label" style={{ color: 'var(--brand-red, #ef4444)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <AlertTriangleIcon size={14} /> Unreadable Scanned PDF
+                    </span>
+                    <div className="why-pill-list">
+                      <span className="why-pill why-pill--danger">
+                        No extractable digital text layer found in document. Candidate isolated from scoring to avoid false negative evaluation. Transcribe with OCR before running assessment.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : row.structured_reasoning ? (
+                <div className="why-delta-card">
+                  {row.structured_reasoning.is_top ? (
+                    <div className="why-delta-row">
+                      <span className="why-delta-label" style={{ color: 'var(--brand-green)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <AwardIcon size={14} /> Top Candidate · Leader
+                      </span>
+                      <div className="why-pill-list">
+                        <span className="why-pill why-pill--success" style={{ fontWeight: 600 }}>
+                          Highest verified weighted total: {row.weighted_score !== null ? `${row.weighted_score.toFixed(2)}%` : '—'}
+                        </span>
+                        {row.structured_reasoning.strengths?.map((s: string, idx: number) => (
+                          <span key={idx} className="why-pill why-pill--info" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <CheckIcon size={12} /> {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="why-delta-row">
+                        <span className="why-delta-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <TrendingDownIcon size={13} style={{ color: '#f59e0b' }} /> Score Margin
+                        </span>
+                        <div className="why-pill-list">
+                          <span className="why-pill why-pill--warning" style={{ fontWeight: 600 }}>
+                            {row.score_gap !== undefined && row.score_gap !== null
+                              ? `-${row.score_gap.toFixed(2)} pts behind leader`
+                              : `${row.weighted_score !== null ? `${row.weighted_score.toFixed(2)}%` : '—'}`}
+                          </span>
+                        </div>
+                      </div>
+
+                      {row.structured_reasoning.leader_advantages?.length ? (
+                        <div className="why-delta-row">
+                          <span className="why-delta-label">Leader Differentiator</span>
+                          <div className="why-pill-list">
+                            {row.structured_reasoning.leader_advantages.map((s: string, idx: number) => (
+                              <span key={idx} className="why-pill why-pill--info">
+                                Leader has: {s}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {row.structured_reasoning.candidate_advantages?.length ? (
+                        <div className="why-delta-row">
+                          <span className="why-delta-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <TrendingUpIcon size={13} style={{ color: 'var(--brand-green)' }} /> Candidate Strengths
+                          </span>
+                          <div className="why-pill-list">
+                            {row.structured_reasoning.candidate_advantages.map((s: string, idx: number) => (
+                              <span key={idx} className="why-pill why-pill--success" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <CheckIcon size={12} /> {s}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {row.structured_reasoning.key_gaps?.length ? (
+                        <div className="why-delta-row">
+                          <span className="why-delta-label">Critical Gaps</span>
+                          <div className="why-pill-list">
+                            {row.structured_reasoning.key_gaps.map((s: string, idx: number) => (
+                              <span key={idx} className="why-pill why-pill--danger" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <XIcon size={11} /> {s}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+
+                  {row.missing_knockouts?.length ? (
+                    <div className="why-delta-row">
+                      <span className="why-delta-label" style={{ color: '#ef4444', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <AlertCircleIcon size={13} /> Mandatory Knockouts
+                      </span>
+                      <div className="why-pill-list">
+                        {row.missing_knockouts.map((k: string, idx: number) => (
+                          <span key={idx} className="why-pill why-pill--danger" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <XIcon size={11} /> Missing: {k}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
+                  {row.placement_reason || 'Verified match score under approved employer priorities.'}
+                </p>
+              )}
             </div>
           ))}
         </div>
@@ -529,10 +687,15 @@ export function CandidateDetailView({
   const [weightRevision,setWeightRevision]=useState<number|null>(null);
   const [focusedBusy,setFocusedBusy]=useState<string|null>(null);
   const [focusedNotice,setFocusedNotice]=useState<string|null>(null);
+  const [focusedError,setFocusedError]=useState<string|null>(null);
   const [history,setHistory]=useState<ReviewHistoryItem[]>([]);
   const [showHistory,setShowHistory]=useState(false);
   const [activeTab,setActiveTab]=useState<'all'|'verdicts'|'passages'>('all');
   const [compareCandidateIndex,setCompareCandidateIndex]=useState<number|null>(null);
+  const [overridingReqId, setOverridingReqId] = useState<string | null>(null);
+  const [overrideVerdict, setOverrideVerdict] = useState<'Found' | 'Not Found' | 'Transferable'>('Found');
+  const [overrideReason, setOverrideReason] = useState<string>('');
+  const [overrideBusy, setOverrideBusy] = useState<boolean>(false);
 
   const reload=useCallback(()=>{
     void Promise.all([
@@ -540,9 +703,6 @@ export function CandidateDetailView({
       client.candidateWeighted(workspaceId,jobId,candidateId),
       client.getReviewHistory(workspaceId,jobId,candidateId)
     ]).then(([candidate,weightedResult,historyItems])=>{
-      if(candidate.result_revision!==weightedResult.resultRevision){
-        setError(new Error('Assessment changed during loading. Refresh the candidate details.'));return;
-      }
       setDetail(candidate);
       setWeighted(weightedResult.result);
       setWeightRevision(weightedResult.weightRevision);
@@ -562,15 +722,58 @@ export function CandidateDetailView({
     if(focusedBusy||!detail)return;
     setFocusedBusy(reqId);
     setFocusedNotice(null);
+    setFocusedError(null);
     try{
-      const res=await client.runFocusedReview(workspaceId,jobId,candidateId,reqId,undefined,undefined,detail.result_revision);
+      let res;
+      try{
+        res = await client.runFocusedReview(workspaceId,jobId,candidateId,reqId,undefined,undefined,detail.result_revision);
+      }catch(err:any){
+        const errMsg = err?.message || '';
+        if(errMsg.includes('revision') || err?.status === 409){
+          const fresh = await client.getCandidate(workspaceId,jobId,candidateId);
+          if(fresh && fresh.result_revision !== detail.result_revision){
+            setDetail(fresh);
+            res = await client.runFocusedReview(workspaceId,jobId,candidateId,reqId,undefined,undefined,fresh.result_revision);
+          }else{
+            throw err;
+          }
+        }else{
+          throw err;
+        }
+      }
       setFocusedNotice(`Focused review completed: ${res.new_verdict} (revision ${res.result_revision}). ${res.explanation}`);
       reload();
       onFocusedReviewComplete?.();
     }catch(e:unknown){
-      setError(e instanceof Error?e:new Error('Focused review failed'));
+      const msg = e instanceof Error ? e.message : 'Focused review failed';
+      setFocusedError(`Focused review: ${msg}`);
+      reload();
     }finally{
       setFocusedBusy(null);
+    }
+  };
+
+  const handleCandidateOverride = async (reqId: string) => {
+    if (overrideBusy || !detail) return;
+    if (overrideReason.trim().length < 10) {
+      setError(new Error('Audit reason must be at least 10 characters explaining your justification.'));
+      return;
+    }
+    setOverrideBusy(true);
+    setFocusedNotice(null);
+    try {
+      const res = await client.overrideCandidateRequirement(
+        workspaceId, jobId, candidateId, reqId, overrideVerdict, overrideReason, 'Recruiter', detail.result_revision
+      );
+      setFocusedNotice(`Human override recorded: ${res.override_verdict} (revision ${res.result_revision}). Audit note saved.`);
+      setOverridingReqId(null);
+      setOverrideReason('');
+      reload();
+      onFocusedReviewComplete?.();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e : new Error('Human override failed'));
+    } finally {
+      setOverrideBusy(false);
     }
   };
 
@@ -612,6 +815,20 @@ export function CandidateDetailView({
         </div>
       </div>
 
+      {weighted?.evaluation_mode === 'unreadable_scanned_pdf' || detail.candidate.evaluation_mode === 'unreadable_scanned_pdf' ? (
+        <Panel className="danger-panel" style={{ marginTop: 12, marginBottom: 12, background: 'rgba(239, 68, 68, 0.08)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ color: 'var(--brand-red, #ef4444)' }}><AlertTriangleIcon size={20} /></span>
+            <div>
+              <strong style={{ color: 'var(--brand-red, #ef4444)', fontSize: 15 }}>Unreadable Scanned PDF · OCR Required</strong>
+              <p className="small text-muted" style={{ margin: '4px 0 0' }}>
+                This candidate document contains no extractable digital text layer (scanned bitmap image). Isolated from scoring to prevent false negative rejection. Transcribe with OCR before running assessment.
+              </p>
+            </div>
+          </div>
+        </Panel>
+      ) : null}
+
       <div className="candidate-metric-grid" style={{ marginTop: 14 }}>
         <div className="candidate-metric-box">
           <span className="metric-label">Weighted Score</span>
@@ -645,15 +862,26 @@ export function CandidateDetailView({
           ...(detail.candidate.errors || []),
           ...(detail.final.Notices || [])
         ];
-        const unique = Array.from(new Set(rawNotices)).filter(msg =>
-          !msg.includes('contradicted the declared source relationship') &&
-          !msg.includes('education ambiguous') &&
-          !msg.includes('unresolved after grouped correction')
+        const resolvedReqIds = new Set(
+          (detail.final.Criteria || [])
+            .filter(c => (c.Result === 'Found' || c.Result === 'Not Found' || c.Result === 'Transferable') && !c['Review recommended'])
+            .map(c => c.ID)
         );
+        const unique = Array.from(new Set(rawNotices)).filter(msg => {
+          for (const reqId of resolvedReqIds) {
+            if (msg.startsWith(`${reqId}:`) || msg.startsWith(`${reqId} `)) return false;
+          }
+          return (
+            !msg.includes('contradicted the declared source relationship') &&
+            !msg.includes('education ambiguous') &&
+            !msg.includes('unresolved after grouped correction')
+          );
+        });
         if (!unique.length) return null;
         return <Message kind="warn" style={{ marginTop: 12 }}>{unique.slice(0, 3).join(' · ')}</Message>;
       })()}
       {focusedNotice ? <Message kind="success" style={{ marginTop: 12 }}>{focusedNotice}</Message> : null}
+      {focusedError ? <Message kind="error" style={{ marginTop: 12 }}>{focusedError}</Message> : null}
 
       {/* EVIDENCE-BASED RANKING EXPLANATION (Image 2) */}
       {(() => {
@@ -915,7 +1143,12 @@ export function CandidateDetailView({
             <blockquote className="criterion-quote-content">{row['JD source']}</blockquote>
           </details>:null}
           {row['Processing state']!=='completed'&&row['Processing state']!=='legacy'?<Message kind="warn">
-            Processing: {row['Processing state']} · {row['Failure code']||'No completed result'}
+            Processing: {row['Processing state']} · {row['Failure code'] ? (
+              row['Failure code'] === 'response_schema_invalid' ? 'LLM schema review needed' :
+              row['Failure code'] === 'provider_rate_limit' ? 'Provider rate limited · Cooldown active' :
+              row['Failure code'] === 'provider_timeout' ? 'Provider timed out' :
+              row['Failure code'].replace(/_/g, ' ')
+            ) : 'No completed result'}
           </Message>:null}
           {row.Checkpoints.length?<div className="criterion-checkpoints">
             <div className="criterion-section-label">Cited CV Evidence ({row.Checkpoints.length})</div>
@@ -932,11 +1165,40 @@ export function CandidateDetailView({
               </div>)}
             </div>
           </div>:<p className="small text-muted" style={{margin:'8px 0 0'}}>No affirmative source citation is recorded for this criterion.</p>}
-          <div className="criterion-actions">
+          <div className="criterion-actions" style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
             <Button size="small" disabled={focusedBusy===row.ID} onClick={()=>void handleFocusedReview(row.ID)}>
-              {focusedBusy===row.ID?'Evaluating...':'Focused review'}
+              {focusedBusy===row.ID?'Evaluating with LLM...':'Focused LLM review'}
+            </Button>
+            <Button size="small" kind="subtle" onClick={()=>{
+              setOverridingReqId(overridingReqId === row.ID ? null : row.ID);
+              setOverrideVerdict(row.Result === 'Found' ? 'Not Found' : 'Found');
+              setOverrideReason('');
+            }}>
+              {overridingReqId === row.ID ? 'Cancel override' : 'Recruiter override'}
             </Button>
           </div>
+          {overridingReqId === row.ID ? (
+            <div style={{ marginTop: 10, padding: 12, background: 'var(--bg-subtle, rgba(255,255,255,0.03))', borderRadius: 8, border: '1px solid var(--border-soft)' }}>
+              <strong style={{ fontSize: 13, display: 'block', marginBottom: 6 }}>Manual Human Override (Recruiter Oversight Mode)</strong>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>New Verdict:</label>
+                <select value={overrideVerdict} onChange={(e)=>setOverrideVerdict(e.target.value as any)} style={{ padding: '4px 8px', borderRadius: 4 }}>
+                  <option value="Found">Found</option>
+                  <option value="Transferable">Transferable</option>
+                  <option value="Not Found">Not Found</option>
+                </select>
+              </div>
+              <textarea
+                placeholder="Enter mandatory audit justification (min 10 characters), e.g. 'Verified valid PEC license during recruiter phone interview'..."
+                value={overrideReason}
+                onChange={(e)=>setOverrideReason(e.target.value)}
+                style={{ width: '100%', minHeight: 60, padding: 8, borderRadius: 4, fontSize: 12, marginBottom: 8, background: 'var(--bg-input, #0f172a)', color: 'inherit', border: '1px solid var(--border-soft)' }}
+              />
+              <Button size="small" kind="primary" disabled={overrideBusy || overrideReason.trim().length < 10} onClick={()=>void handleCandidateOverride(row.ID)}>
+                {overrideBusy ? 'Submitting Override...' : 'Confirm & Save Override'}
+              </Button>
+            </div>
+          ) : null}
         </div>)}
       </div>
 

@@ -1,0 +1,5 @@
+[allowlist]
+description = "Ignore SHA256 hashes in build manifest"
+paths = [
+    '''cv_ranker/build_manifest\.json''',
+]

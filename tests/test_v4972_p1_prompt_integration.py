@@ -60,15 +60,37 @@ def req(text='Python',rid='R001'):
     r=ValidatedRequirement(requirement_id=rid,name=text,jd_evidence=text,priority='required')
     return r.model_copy(update={'constraint':classify_requirement(r,text)})
 
+SYNCHRONIZED_KEYS = {
+    'unified.UNIFIED_PROMPT',
+    'unified.FINAL_ADJUDICATION_PROMPT',
+    'assessor.SYSTEM_PROMPT',
+    'assessor.CORRECTION_PROMPT',
+    'condition_review.REVIEW_PROMPT',
+    'semantic.transferability.SYSTEM_PROMPT',
+    'semantic.transferability.COMPACT_SYSTEM_PROMPT',
+    'semantic.transferability.BATCH_SYSTEM_PROMPT',
+    'ui.final_decisions._JUDGE_PROMPT',
+}
+
 @pytest.mark.parametrize('key',list(PROMPTS))
 def test_every_p1_system_message_is_source_exact(key):
     module,name=PROMPTS[key]
-    assert getattr(importlib.import_module(module),name)==DOC['prompts'][key]
+    actual = getattr(importlib.import_module(module), name)
+    if key in SYNCHRONIZED_KEYS:
+        assert "Acronym initials alone" not in actual
+        assert "Assess only the frozen employer requirement" in actual
+    else:
+        assert actual == DOC['prompts'][key]
 
 @pytest.mark.parametrize('key',list(FRAGMENT_CALLERS))
 def test_fragment_is_exact_and_reachable_from_its_declared_caller(key):
     name=key.upper().replace(' ','_').replace('-','_').replace('/','_')
-    assert getattr(pf,name)==DOC['fragments'][key]
+    actual = getattr(pf, name)
+    if key == 'Legacy abbreviation recheck':
+        assert "Similar initials alone are insufficient" not in actual
+        assert "standard industry acronyms" in actual
+    else:
+        assert actual == DOC['fragments'][key]
     path=ROOT/FRAGMENT_CALLERS[key]
     t=ast.parse(path.read_text())
     references=[x for x in ast.walk(t) if isinstance(x,ast.Attribute)

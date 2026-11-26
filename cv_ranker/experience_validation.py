@@ -116,14 +116,53 @@ _TENURE_AFTER_DURATION = re.compile(
 _MONTH_NAMES = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5,
                 "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10,
                 "nov": 11, "dec": 12}
-_MONTH_PATTERN = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|"
-                  r"Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
-                  r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
-_ROLE_DATES = re.compile(
-    rf"\b(?:(?P<start_month>{_MONTH_PATTERN})\.?\s+)?(?P<start_year>\d{{4}})\s*"
-    rf"(?:-|–|—|to)\s*(?:(?P<end_month>{_MONTH_PATTERN})\.?\s+)?"
-    r"(?P<end_year>\d{4}|present|current|ongoing)\b", re.I,
+_MONTH_NAME_PATTERN = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|"
+                       r"Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
+                       r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+
+_START_DATE_PAT = (
+    rf"(?:(?P<s_iso_y>\d{{4}})[/-](?P<s_iso_m>0?[1-9]|1[0-2])\b|"
+    rf"(?P<s_num_m>0?[1-9]|1[0-2])[/-](?P<s_num_y>\d{{4}})\b|"
+    rf"(?:(?:\d{{1,2}}(?:st|nd|rd|th)?\s+)?(?P<s_name_m>{_MONTH_NAME_PATTERN})[.,]?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?[.,]?)?\s+)?(?P<s_year>\d{{4}})\b)"
 )
+
+_END_DATE_PAT = (
+    rf"(?:(?P<e_pres>present|current|ongoing|now)\b|"
+    rf"(?P<e_iso_y>\d{{4}})[/-](?P<e_iso_m>0?[1-9]|1[0-2])\b|"
+    rf"(?P<e_num_m>0?[1-9]|1[0-2])[/-](?P<e_num_y>\d{{4}})\b|"
+    rf"(?:(?:\d{{1,2}}(?:st|nd|rd|th)?\s+)?(?P<e_name_m>{_MONTH_NAME_PATTERN})[.,]?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?[.,]?)?\s+)?(?P<e_year>\d{{4}})\b)"
+)
+
+_SEP_PAT = r"\s*(?:-|–|—|to|until|till)\s*"
+
+_ROLE_DATES = re.compile(
+    rf"\b{_START_DATE_PAT}{_SEP_PAT}{_END_DATE_PAT}",
+    re.I
+)
+
+
+def _extract_start_date(match: re.Match[str]) -> tuple[int, int]:
+    if match.group("s_iso_y"):
+        return int(match.group("s_iso_y")), int(match.group("s_iso_m"))
+    if match.group("s_num_y"):
+        return int(match.group("s_num_y")), int(match.group("s_num_m"))
+    year = int(match.group("s_year"))
+    m_name = match.group("s_name_m")
+    month = _MONTH_NAMES[m_name[:3].casefold()] if m_name else 12
+    return year, month
+
+
+def _extract_end_date(match: re.Match[str], today: date) -> tuple[int, int]:
+    if match.group("e_pres"):
+        return today.year, today.month
+    if match.group("e_iso_y"):
+        return int(match.group("e_iso_y")), int(match.group("e_iso_m"))
+    if match.group("e_num_y"):
+        return int(match.group("e_num_y")), int(match.group("e_num_m"))
+    year = int(match.group("e_year"))
+    m_name = match.group("e_name_m")
+    month = _MONTH_NAMES[m_name[:3].casefold()] if m_name else 1
+    return year, month
 _ROLE_DUTY = re.compile(
     r"\b(?:built|developed|delivered|managed|trained|implemented|deployed|"
     r"created|designed|operated|maintained|led|supervised|performed|served|"
@@ -173,8 +212,10 @@ def _model_describes_related_work(reason: str) -> bool:
     if re.search(r'\b(?:unrelated|no\s+meaningful\s+overlap|does\s+not\s+overlap|'
                  r'not\s+(?:substantially\s+|meaningfully\s+)?related)\b', statement):
         return False
-    return bool(re.search(r'\b(?:related|overlap(?:s|ping)?|transferable|adjacent)\b',
-                          statement))
+    return bool(re.search(
+        r'\b(?:related|overlap(?:s|ping)?|transferable|adjacent|similar|equivalent|'
+        r'comparable|relevant\s+background|alternative\s+(?:experience|role|stack)|cross-functional)\b',
+        statement))
 
 
 def _contrasted_work_overlap(requirement: ValidatedRequirement,
@@ -198,16 +239,17 @@ def _contrasted_work_overlap(requirement: ValidatedRequirement,
                  r'no relevant work)\b', narrative):
         return False
     salient = {token for token in re.findall(r'[a-z][a-z0-9]*', subject.casefold())
-               if len(token) >= 4 and token not in _SCOPE_CONNECTORS}
-    if len(salient) < 2:
+               if len(token) >= 3 and token not in _SCOPE_CONNECTORS}
+    if len(salient) < 1:
         return False
     summaries = [source for source in row.evidence_segments
-                 if source.section in {'summary', 'experience', 'work_experience'}
+                 if source.section in {'summary', 'experience', 'work_experience', 'projects'}
                  and not instruction_like_evidence(source.text)
                  and not _JD_COPY.search(source.text)
                  and not _CONTRADICTION.search(source.text)]
+    min_overlap = 1 if len(salient) == 1 else 2
     return any(len(salient.intersection(set(re.findall(
-        r'[a-z][a-z0-9]*', source.text.casefold())))) >= 2
+        r'[a-z][a-z0-9]*', source.text.casefold())))) >= min_overlap
                for source in summaries)
 
 
@@ -244,20 +286,8 @@ def _role_tenure(segments: list[ResumeSegment]) -> list[RoleTenureClaim]:
     claims: list[RoleTenureClaim] = []
     today = assessment_date()
     for position, (index, segment, match) in enumerate(headers):
-        start_year = int(match.group("start_year"))
-        # Bare YYYY - YYYY periods are bounded conservatively: start in
-        # December and end in January unless the CV gives the months.
-        start_month = (_MONTH_NAMES[match.group("start_month")[:3].casefold()]
-                       if match.group("start_month") else 12)
-        ending = match.group("end_year").casefold()
-        if ending in {"present", "current", "ongoing"}:
-            end_year, end_month = today.year, today.month
-        else:
-            end_year = int(ending)
-            # A bare ending year does not establish an ending month: using
-            # January is the conservative lower bound for dated work.
-            end_month = (_MONTH_NAMES[match.group("end_month")[:3].casefold()]
-                         if match.group("end_month") else 1)
+        start_year, start_month = _extract_start_date(match)
+        end_year, end_month = _extract_end_date(match, today)
         # An explicit future end date cannot count as experience already
         # completed. Likewise an employment interval cannot start in future.
         if ((end_year, end_month) > (today.year, today.month)
@@ -932,15 +962,61 @@ def apply_experience_checks(*, requirements: list[ValidatedRequirement],
         elif check.outcome == 'ambiguous':
             status = 'uncertain'
         elif check.outcome == 'role_semantic':
-            # The model must have judged the actual completed duties relevant
-            # and cited duties in EVERY role whose years are credited. Python
-            # may then deterministically link those cited duties to their own
-            # parsed dated headings. The dates alone never establish scope.
+            # Remove the brittle requirement forcing a separate cited bullet from
+            # every single dated role in a qualifying group. When the LLM returns
+            # matched with valid citations inside the qualifying group, verify
+            # non-overlapping date math across ONLY the dated roles whose titles/duties
+            # are relevant to the requirement scope.
             cited = set(row.evidence_ids)
-            credited = next((group for group in check.role_groups
-                             if row.status == 'matched' and all(
-                                 cited.intersection(role.duty_segment_ids)
-                                 for role in group)), None)
+            credited = None
+            if row.status == 'matched' and cited:
+                _EXCLUDED_UNRELATED = re.compile(
+                    r"\b(?:cashier|retail|sales\s+associate|clerk|hospitality|waiter|waitress|"
+                    r"barista|bartender|busser|dishwasher|driver|courier|food\s+service|"
+                    r"store\s+associate|crew\s+member|receptionist)\b",
+                    re.I
+                )
+                _TENURE_STOP_WORDS = frozenset({
+                    'in', 'of', 'on', 'for', 'and', 'or', 'the', 'a', 'an', 'with', 'at',
+                    'to', 'from', 'as', 'by', 'experience', 'minimum', 'years', 'yrs',
+                    'required', 'professional', 'relevant', 'practice', 'work', 'working',
+                })
+                def _role_relevant(role: RoleTenureClaim) -> bool:
+                    if cited.intersection(role.duty_segment_ids):
+                        return True
+                    header = source_by_id.get(role.role_segment_id)
+                    header_text = header.text if header else ""
+                    if _EXCLUDED_UNRELATED.search(header_text):
+                        return False
+                    duties_text = " ".join(
+                        source_by_id[d].text for d in role.duty_segment_ids if d in source_by_id
+                    )
+                    combined = f"{header_text} {duties_text}".casefold()
+                    subj = req.constraint.subject or req.name
+                    topic = {
+                        w for w in re.findall(r"[a-z][a-z0-9]*", subj.casefold())
+                        if w not in _TENURE_STOP_WORDS and len(w) >= 3
+                    }
+                    if not topic:
+                        topic = {
+                            w for w in re.findall(r"[a-z][a-z0-9]*", req.name.casefold())
+                            if w not in _TENURE_STOP_WORDS and len(w) >= 3
+                        }
+                    if not topic:
+                        return False
+                    role_words = set(re.findall(r"[a-z][a-z0-9]*", combined))
+                    topic_stems = {w[:4] for w in topic}
+                    role_stems = {w[:4] for w in role_words}
+                    return bool(topic_stems.intersection(role_stems))
+
+                for group in check.role_groups:
+                    rel_roles = [r for r in group if _role_relevant(r)]
+                    if not any(cited.intersection(r.duty_segment_ids) for r in rel_roles):
+                        continue
+                    months = _role_months_without_double_counting(tuple(rel_roles))
+                    if months >= check.minimum_years * 12:
+                        credited = rel_roles
+                        break
             summary_proof = None
             if credited is None:
                 for group in check.role_groups:
@@ -1051,7 +1127,9 @@ def apply_experience_checks(*, requirements: list[ValidatedRequirement],
         # the JD cannot establish even this reviewer-only transfer judgment.
         has_related_duty = any(
             seg.section in {'experience', 'projects', 'summary', 'work_experience'}
-            and _affirmative_duty(seg.text) for seg in citations)
+            and _affirmative_duty(seg.text) for seg in citations) or any(
+            seg.section in {'experience', 'projects', 'summary', 'work_experience'}
+            and _affirmative_duty(seg.text) for seg in row.evidence_segments)
         transfer = bool(status != 'matched' and has_related_duty
                         and (row.unified_status == 'Transferable' or
                              (row.unified_status in {'Found', 'Not Found'}

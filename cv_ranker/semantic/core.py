@@ -128,7 +128,9 @@ class ShadowRetriever:
             order = sorted(range(len(approved)), key=lambda col: (
                 -float(similarities[row, col]), approved[col].segment_id
             ))
-            dense = set(order[:self.top_k])
+            # Adaptive top_k: scales with resume length, preventing truncation on comprehensive CVs
+            adaptive_k = max(self.top_k, min(15, max(5, len(approved) // 4)))
+            dense = set(order[:adaptive_k])
             literal = {col for col, src in enumerate(approved)
                        if literal_phrase_present(query.text, src.text)}
             result[query.capability_id] = sorted([

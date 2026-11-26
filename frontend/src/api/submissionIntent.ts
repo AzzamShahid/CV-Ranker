@@ -9,6 +9,7 @@ export type SubmissionIntent = {
   state: 'pending' | 'accepted';
   created: number;
   jobId?: string;
+  isNew?: boolean;
 };
 const prefix = 'textilehr:submission-intent:v1:';
 function locationFor(workspace:string,kind:IntentKind):string {return `${prefix}${workspace}:${kind}`;}
@@ -27,14 +28,18 @@ async function sha256(value:string):Promise<string> {
 }
 /** Intent creation is deterministic across tabs; concurrent same requests share one key. */
 export async function submissionIntent(workspace:string,kind:IntentKind,payload:unknown):Promise<SubmissionIntent> {
-  const epoch=localStorage.getItem(epochFor(workspace,kind)) ?? '0';
+  let epoch=localStorage.getItem(epochFor(workspace,kind));
+  if (!epoch) {
+    epoch=`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    try { localStorage.setItem(epochFor(workspace,kind), epoch); } catch {}
+  }
   const fingerprint=await sha256(jsonStable({workspace,kind,payload,epoch}));
   const path=locationFor(workspace,kind);
   const old=readPendingIntent(workspace,kind);
   if (old?.fingerprint===fingerprint)return old;
-  const intent:SubmissionIntent={version:1,workspace,kind,fingerprint,key:`ui-${fingerprint}`,state:'pending',created:Date.now()};
+  const intent:SubmissionIntent={version:1,workspace,kind,fingerprint,key:`ui-${fingerprint}`,state:'pending',created:Date.now(),isNew:true};
   // Contains only a hashed request identity and opaque key, not filenames or CV data.
-  localStorage.setItem(path,JSON.stringify(intent));
+  try { localStorage.setItem(path,JSON.stringify(intent)); } catch {}
   return intent;
 }
 export function readPendingIntent(workspace:string,kind:IntentKind):SubmissionIntent|null {
@@ -58,9 +63,10 @@ export function markAccepted(intent:SubmissionIntent,jobId:string):void {
 }
 /** Explicitly opt in to a *new* job for identical inputs; no implicit key rotation. */
 export function startDistinctIntent(workspace:string,kind:IntentKind):void {
-  const old=Number(localStorage.getItem(epochFor(workspace,kind))??'0');
-  localStorage.setItem(epochFor(workspace,kind),String(Number.isSafeInteger(old)&&old>=0?old+1:1));
-  localStorage.removeItem(locationFor(workspace,kind));
+  try {
+    localStorage.setItem(epochFor(workspace,kind),`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    localStorage.removeItem(locationFor(workspace,kind));
+  } catch {}
 }
 
 /** Resolve an accepted but unacknowledged submission *before* a new POST. */
@@ -69,31 +75,40 @@ export async function submitOnce<T extends {id:string}>(
   lookup:(key:string)=>Promise<T>, submit:(key:string)=>Promise<T>,
 ):Promise<T> {
   let intent=await submissionIntent(workspace,kind,payload);
-  let missing=false;
-  try {
-    const existing=await lookup(intent.key);
-    markAccepted(intent,existing.id);
-    return existing;
-  }catch(error:unknown) {
-    // If the submission was tombstoned / deliberately deleted on the server,
-    // advance to a new distinct intent epoch and submit a fresh job.
-    const isConflict = Boolean(error && typeof error==='object' && (
-      ('status' in error && (error as {status:unknown}).status===409) ||
-      ('message' in error && typeof (error as {message:string}).message==='string' &&
-        (error as {message:string}).message.includes('deliberately deleted'))
-    ));
-    if (isConflict) {
-      startDistinctIntent(workspace,kind);
-      intent=await submissionIntent(workspace,kind,payload);
-      const job=await submit(intent.key);
-      markAccepted(intent,job.id);
-      return job;
+  if (!intent.isNew) {
+    try {
+      const existing=await lookup(intent.key);
+      const state=(existing as {state?:string})?.state;
+      if (typeof state==='string' && (state==='completed'||state==='completed_with_errors'||state==='failed'||state==='cancelled')) {
+        startDistinctIntent(workspace,kind);
+        intent=await submissionIntent(workspace,kind,payload);
+        const job=await submit(intent.key);
+        markAccepted(intent,job.id);
+        return job;
+      }
+      markAccepted(intent,existing.id);
+      return existing;
+    }catch(error:unknown) {
+      // If the submission was tombstoned / deliberately deleted on the server,
+      // advance to a new distinct intent epoch and submit a fresh job.
+      const isConflict = Boolean(error && typeof error==='object' && (
+        ('status' in error && (error as {status:unknown}).status===409) ||
+        ('message' in error && typeof (error as {message:string}).message==='string' &&
+          (error as {message:string}).message.includes('deliberately deleted'))
+      ));
+      if (isConflict) {
+        startDistinctIntent(workspace,kind);
+        intent=await submissionIntent(workspace,kind,payload);
+        const job=await submit(intent.key);
+        markAccepted(intent,job.id);
+        return job;
+      }
+      // Only a definite HTTP 404 authorizes a new POST. A disconnected
+      // lookup could mean the server already accepted the original request.
+      const missing=Boolean(error && typeof error==='object' && 'status' in error &&
+        (error as {status:unknown}).status===404);
+      if (!missing)throw error;
     }
-    // Only a definite HTTP 404 authorizes a new POST. A disconnected
-    // lookup could mean the server already accepted the original request.
-    missing=Boolean(error && typeof error==='object' && 'status' in error &&
-      (error as {status:unknown}).status===404);
-    if (!missing)throw error;
   }
   try {
     const job=await submit(intent.key);

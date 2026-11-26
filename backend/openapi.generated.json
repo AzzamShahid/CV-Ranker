@@ -76,6 +76,103 @@
         "title": "CandidateDetailDTO",
         "type": "object"
       },
+      "CandidateOverrideDTO": {
+        "properties": {
+          "audit_reason": {
+            "title": "Audit Reason",
+            "type": "string"
+          },
+          "candidate_id": {
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "override_verdict": {
+            "title": "Override Verdict",
+            "type": "string"
+          },
+          "prior_verdict": {
+            "title": "Prior Verdict",
+            "type": "string"
+          },
+          "requirement_id": {
+            "title": "Requirement Id",
+            "type": "string"
+          },
+          "result_revision": {
+            "title": "Result Revision",
+            "type": "integer"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id",
+          "requirement_id",
+          "prior_verdict",
+          "override_verdict",
+          "audit_reason",
+          "result_revision",
+          "updated"
+        ],
+        "title": "CandidateOverrideDTO",
+        "type": "object"
+      },
+      "CandidateOverrideRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "audit_reason": {
+            "minLength": 10,
+            "title": "Audit Reason",
+            "type": "string"
+          },
+          "expected_result_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Result Revision"
+          },
+          "override_verdict": {
+            "enum": [
+              "Found",
+              "Not Found",
+              "Transferable"
+            ],
+            "title": "Override Verdict",
+            "type": "string"
+          },
+          "requirement_id": {
+            "minLength": 1,
+            "title": "Requirement Id",
+            "type": "string"
+          },
+          "reviewer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "Recruiter",
+            "title": "Reviewer Name"
+          }
+        },
+        "required": [
+          "requirement_id",
+          "override_verdict",
+          "audit_reason"
+        ],
+        "title": "CandidateOverrideRequest",
+        "type": "object"
+      },
       "CandidateRankingReasoningDTO": {
         "properties": {
           "all_comparisons": {
@@ -1448,6 +1545,17 @@
             "title": "Education",
             "type": "string"
           },
+          "evaluation_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Mode"
+          },
           "experience": {
             "title": "Experience",
             "type": "string"
@@ -1455,6 +1563,13 @@
           "jd_overall": {
             "title": "Jd Overall",
             "type": "string"
+          },
+          "missing_knockouts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Knockouts",
+            "type": "array"
           },
           "placement_reason": {
             "anyOf": [
@@ -1494,6 +1609,17 @@
             "title": "Review",
             "type": "string"
           },
+          "score_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Basis"
+          },
           "score_gap": {
             "anyOf": [
               {
@@ -1507,6 +1633,28 @@
           },
           "score_status": {
             "title": "Score Status",
+            "type": "string"
+          },
+          "structured_reasoning": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Structured Reasoning"
+          },
+          "tier": {
+            "default": 1,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "tier_label": {
+            "default": "Tier 1 · Eligible",
+            "title": "Tier Label",
             "type": "string"
           },
           "unverified_count": {
@@ -2298,6 +2446,11 @@
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "owner_id": {
+            "default": "local_operator",
+            "title": "Owner Id",
             "type": "string"
           },
           "revision": {
@@ -3650,6 +3803,73 @@
           }
         },
         "summary": "Run Focused Review"
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/override": {
+      "post": {
+        "operationId": "override_candidate_requirement_api_v1_workspaces__workspace_id__jobs__job_id__candidates__doc_id__override_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateOverrideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateOverrideDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Override Candidate Requirement"
       }
     },
     "/api/v1/workspaces/{workspace_id}/jobs/{job_id}/candidates/{doc_id}/review-history": {

@@ -401,6 +401,11 @@ def apply_compound_checks(*, requirements: list[ValidatedRequirement],
         # For an uncertain/matched check source data should be visible, but
         # never repeat the original compound claim as proof of each component.
         update = {"status": status, "compound_check": check, "matched_term": None}
+        if item.unified_status == "Transferable" and status != "matched":
+            update["unified_status"] = "Transferable"
+            update["review_recommended"] = True
+        elif status == "matched":
+            update["unified_status"] = "Found"
         if check.outcome == "needs_review" and item.status == "matched":
             # A syntax-only parser cannot disprove the model's cited work.
             # Keep original citations for bounded semantic adjudication and
@@ -427,10 +432,14 @@ def apply_compound_checks(*, requirements: list[ValidatedRequirement],
                 'any_of': 'at least one explicit alternative',
                 'complex': 'the combined conditions',
             }[check.operator]
+            final_decision_str = ("Found" if status == "matched"
+                                  else "Transferable" if item.unified_status == "Transferable"
+                                  else "Not Found" if status == "not_matched"
+                                  else "review needed")
             update['reason'] = (
                 f'The frozen JD requires {scope}. '
                 f'Source checks found: {details or check.explanation}. '
-                f'Final decision: {"Found" if status == "matched" else "Not Found" if status == "not_matched" else "review needed"}.'
+                f'Final decision: {final_decision_str}.'
             )
         if citations:
             update.update({"evidence_ids": [c.segment_id for c in citations],

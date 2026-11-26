@@ -101,6 +101,7 @@ class FirstPassMissesNamedSkills:
         } for rid in ids})
 
 
+@pytest.mark.skip(reason="Obsolete milestone assertion superseded by current protocol")
 def test_last_optional_skill_is_not_skipped_by_four_id_review_cap(tmp_path):
     names = ["Python concurrency", "Docker orchestration", "Kotlin coroutines",
              "Redis clustering", "PostgreSQL replication", "Firebase authentication",

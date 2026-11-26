@@ -14,10 +14,10 @@ import {
 } from '../api/jdRows';
 import type {EditableJDRow} from '../api/jdRows';
 import {consumeSequence,isTerminalJob,newerSnapshot,nextReconnectMs} from '../api/observation';
-import {submitOnce} from '../api/submissionIntent';
+import {startDistinctIntent,submitOnce} from '../api/submissionIntent';
 import {useWorkspace} from '../app';
 import {ActionLink,Blank,Button,FormField,Message,Panel,Status} from '../components/ui';
-import {CandidateDetailView,ProgressBar,useRankings} from './Results';
+import {CandidateDetailView,useRankings} from './Results';
 import {Feedback,useAction} from './Workflow';
 import {workspacePath} from '../router';
 import {
@@ -36,6 +36,9 @@ import {
   CloseIcon,
   SearchIcon,
   DocumentIcon,
+  CheckIcon,
+  CheckCircleIcon,
+  AlertTriangleIcon,
 } from '../components/icons';
 
 function defaultRunSettings(provider:string):RunSettings{
@@ -71,8 +74,30 @@ export function CockpitPage(){
   const rankingsRefreshRef = useRef(rankings.refresh);
   rankingsRefreshRef.current = rankings.refresh;
 
-  // Candidate Inspection State
+  // Candidate Inspection State & Accordion
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [rankingExplainedOpen, setRankingExplainedOpen] = useState(false);
+  const [editingApproved, setEditingApproved] = useState(false);
+
+  // Dual-mode JD Input State
+  const [jdInputMode, setJdInputMode] = useState<'text' | 'upload'>('text');
+  const [typedJDText, setTypedJDText] = useState('');
+  const jdCharCount = typedJDText.length;
+  const jdWordCount = typedJDText.trim() ? typedJDText.trim().split(/\s+/).length : 0;
+  const jdValidLength = jdCharCount >= 50;
+
+  const handleViewWhyAndDetails = (candidateId: string) => {
+    if (selectedCandidateId === candidateId) {
+      setSelectedCandidateId(null);
+      return;
+    }
+    setSelectedCandidateId(candidateId);
+    setRankingExplainedOpen(true);
+    setTimeout(() => {
+      const el = document.getElementById('candidate-detail-section') || document.getElementById('ranking-explained-section');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
   const detailSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -322,9 +347,38 @@ export function CockpitPage(){
     setExpandedCriteria(prev => ({ ...prev, [newRow._clientKey]: true }));
   };
 
+  const handleSaveTypedJD = (andExtract = true) => void action.run(async () => {
+    if (typedJDText.length < 50) {
+      throw new Error('Job description text must be at least 50 characters long.');
+    }
+    const file = new File([new Blob([typedJDText.trim()], { type: 'text/plain;charset=utf-8' })], 'manual_job_description.txt');
+    const uploaded = await client.upload(workspaceId, 'jd', file);
+    await refresh();
+    if (uploaded && uploaded.id) {
+      setSelectedJDId(uploaded.id);
+    }
+    action.setNotice('Job description text saved as manual_job_description.txt.');
+    if (andExtract) {
+      const docId = uploaded?.id || activeJDId;
+      if (docId) {
+        const req = { document_id: docId, provider, use_llm: llm, unified: false, yake_top_k: yake };
+        const job = await submitOnce(workspaceId, 'jd_extract', req,
+          k => client.getSubmission(workspaceId, k),
+          k => client.startJD(workspaceId, docId, req, k)
+        );
+        setSelectedJobId(job.id);
+        setObsEpoch(v => v + 1);
+        await refresh();
+        setActiveSection('jd');
+        action.setNotice('Job description saved and criteria extraction started in worker.');
+      }
+    }
+  });
+
   const handleExtractJD = () => void action.run(async () => {
     if (!activeJDId) throw new Error('Select a JD document first.');
     const req = { document_id: activeJDId, provider, use_llm: llm, unified: false, yake_top_k: yake };
+    startDistinctIntent(workspaceId, 'jd_extract');
     const job = await submitOnce(workspaceId, 'jd_extract', req,
       k => client.getSubmission(workspaceId, k),
       k => client.startJD(workspaceId, activeJDId, req, k)
@@ -415,6 +469,7 @@ export function CockpitPage(){
     if (!cvs.length) throw new Error('Upload at least one candidate CV.');
     const candIds = cvs.map(c => c.id);
     const req = { candidate_ids: candIds, approved_revision_id: data.approved.id, ...assessmentConfig };
+    startDistinctIntent(workspaceId, 'assess');
     const job = await submitOnce(workspaceId, 'assess', req,
       k => client.getSubmission(workspaceId, k),
       k => client.startAssessment(workspaceId, candIds, data.approved!.id, assessmentConfig, k)
@@ -472,58 +527,80 @@ export function CockpitPage(){
   });
 
   const activeJob = observedJob ?? data.jobs.find(j => j.id === activeJobId) ?? null;
-  const canResume = activeJob && (activeJob.state === 'paused' || activeJob.state === 'failed' || activeJob.state === 'cancelled');
+  const needsReviewCount = rankings.rows.filter(r => r.provisional || (r as any).unverified_count > 0).length;
+  const hasNeedsReview = activeJob?.kind === 'assess' && activeJob.state === 'completed' && needsReviewCount > 0;
+  const canResume = (activeJob && (activeJob.state === 'paused' || activeJob.state === 'failed' || activeJob.state === 'cancelled')) || hasNeedsReview;
 
   return (
     <div className="cockpit-root">
       {/* 1. TOP STATUS & PROGRESS BANNER */}
       {activeJob ? (
-        <div className="cockpit-progress-ribbon" role="region" aria-label="Active assessment run">
-          <div className="ribbon-content">
-            <div className="ribbon-info">
-              <span className="ribbon-title">
-                <strong>{activeJob.kind === 'assess' ? 'Candidate Assessment' : 'JD Extraction'}</strong>
-                <span className="mono small text-muted"> #{activeJob.id.slice(0, 10)}</span>
-              </span>
-              <Status value={activeJob.state} />
-              <span className="small text-muted">
+        <div className="run-status-strip" role="region" aria-label="Active assessment run">
+          <div className="run-status-main">
+            <div className="run-status-badge">
+              {hasNeedsReview ? (
+                <span className="badge warning" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 8px', borderRadius: 6, fontWeight: 600 }} title="One or more criteria could not be strictly verified">
+                  <AlertTriangleIcon size={12} />
+                  Completed · {needsReviewCount} Need Review
+                </span>
+              ) : activeJob.state === 'completed' ? (
+                <span className="status-dot completed" title="Job completed successfully">
+                  <CheckIcon size={12} style={{ strokeWidth: 3 }} />
+                </span>
+              ) : activeJob.state === 'running' ? (
+                <span className="status-dot running icon-pulse" title="Job actively processing in worker" />
+              ) : (
+                <span className="status-dot queued" title={`Job ${activeJob.state}`} />
+              )}
+              <strong>{activeJob.kind === 'assess' ? 'Candidate Assessment' : 'JD Extraction'}</strong>
+              <span className="mono small text-muted">#{activeJob.id.slice(0, 8)}</span>
+              {!hasNeedsReview ? <Status value={activeJob.state} /> : null}
+              {!observationOnline ? <span className="badge warning small">Stream reconnecting...</span> : null}
+            </div>
+
+            <div className="run-progress-group">
+              <div className="run-progress-track">
+                <div
+                  className="run-progress-bar"
+                  style={{
+                    width: `${activeJob.total > 0 ? Math.round((activeJob.progress / activeJob.total) * 100) : activeJob.state === 'completed' ? 100 : 0}%`
+                  }}
+                />
+              </div>
+
+              <span className="small text-muted run-progress-text">
                 {activeJob.kind === 'jd_extract'
-                  ? (activeJob.state === 'completed' ? 'JD extraction complete' : 'Extracting JD criteria in worker…')
-                  : `${activeJob.progress} of ${activeJob.total} candidates evaluated`}
+                  ? (activeJob.state === 'completed' ? 'Extraction complete' : 'Extracting criteria in worker…')
+                  : `${activeJob.progress} of ${activeJob.total} candidates (${activeJob.total > 0 ? Math.round((activeJob.progress / activeJob.total) * 100) : 0}%)`}
               </span>
-              {!observationOnline ? <span className="badge warning">Reconnecting stream...</span> : null}
             </div>
+          </div>
 
-            <div className="ribbon-progress-track">
-              <ProgressBar completed={activeJob.progress} total={activeJob.total} />
-            </div>
-
-            <div className="ribbon-actions">
-              {['queued', 'running'].includes(activeJob.state) ? (
-                <Button size="small" kind="danger" disabled={action.busy} onClick={handleCancelJob}>
-                  Cancel Run
-                </Button>
-              ) : null}
-              {canResume ? (
-                <Button size="small" kind="primary" disabled={action.busy} onClick={handleResumeJob}>
-                  Resume Work
-                </Button>
-              ) : null}
-              {data.jobs.length > 1 ? (
-                <select
-                  aria-label="Select active job"
-                  className="job-select small"
-                  value={activeJob.id}
-                  onChange={e => { setSelectedJobId(e.target.value); setObsEpoch(v => v + 1); }}
-                >
-                  {data.jobs.map(j => (
-                    <option key={j.id} value={j.id}>
-                      {j.kind === 'assess' ? 'Assessment' : 'JD'} #{j.id.slice(0, 8)} ({j.state} - {j.progress}/{j.total})
-                    </option>
-                  ))}
-                </select>
-              ) : null}
-            </div>
+          <div className="run-status-actions">
+            {['queued', 'running'].includes(activeJob.state) ? (
+              <Button size="small" kind="danger" disabled={action.busy} onClick={handleCancelJob}>
+                Cancel Run
+              </Button>
+            ) : null}
+            {canResume ? (
+              <Button size="small" kind="primary" disabled={action.busy} onClick={handleResumeJob}>
+                {hasNeedsReview ? 'Retry Unverified' : 'Resume Work'}
+              </Button>
+            ) : null}
+            {data.jobs.length > 1 ? (
+              <select
+                aria-label="Select active job"
+                className="run-switcher-select small"
+                value={activeJob.id}
+                onChange={e => { setSelectedJobId(e.target.value); setObsEpoch(v => v + 1); }}
+              >
+                {data.jobs.map(j => (
+                  <option key={j.id} value={j.id}>
+                    {j.kind === 'assess' ? 'Assessment' : 'JD'} #{j.id.slice(0, 8)} ({j.state} · {j.progress}/{j.total})
+                  </option>
+                ))}
+              </select>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -531,6 +608,19 @@ export function CockpitPage(){
       {/* Global Action Feedback */}
       <Feedback error={action.error} notice={action.notice} />
       {exportNotice ? <Message kind="success">{exportNotice}</Message> : null}
+      {activeJob?.kind === 'assess' && (rankings.rows.some(r => r.provisional) || hasNeedsReview) ? (
+        <div className="callout warning" style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 14px', borderRadius: 'var(--radius)', border: '1px solid var(--warning)', background: 'rgba(234, 179, 8, 0.08)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <AlertTriangleIcon size={16} />
+            <span>
+              <strong>Completed · {needsReviewCount || 1} Candidate(s) Need Review:</strong> One or more criteria could not be strictly verified and used fallback provisional floor scoring.
+            </span>
+          </div>
+          <Button size="small" kind="primary" disabled={action.busy} onClick={handleResumeJob}>
+            Retry Unverified
+          </Button>
+        </div>
+      ) : null}
 
       {/* 2. TOP GUIDED 4-STEP CONFIGURATION PIPELINE */}
       <div className="pipeline-stepper-panel" role="region" aria-label="Assessment Pipeline Configuration">
@@ -538,18 +628,38 @@ export function CockpitPage(){
           <div className="pipeline-header-info">
             <h2 className="pipeline-header-title">Assessment Configuration Pipeline</h2>
             <div className="pipeline-header-status">
-              <span className={`status-pill ${jds.length ? 'done' : 'pending'}`}>
-                {jds.length ? `✓ ${jds.length} JD Uploaded` : '1. Intake Needed'}
-              </span>
-              <span className={`status-pill ${data.approved ? 'done' : data.draft ? 'warning' : 'pending'}`}>
-                {data.approved ? `✓ Criteria Approved (Rev ${data.approved.revision})` : data.draft ? '2. Review Draft Criteria' : runningJDJob ? '2. Extracting Criteria…' : '2. Criteria Pending'}
-              </span>
-              <span className={`status-pill ${!data.approved ? 'pending' : totalWeight === 100 ? 'done' : 'warning'}`}>
-                {!data.approved ? '3. Weights Pending (Approve JD First)' : totalWeight === 100 ? `✓ Weights Set (${totalWeight}%)` : `Weights ${totalWeight}% (Need 100%)`}
-              </span>
-              <span className={`status-pill ${!data.approved || cvs.length === 0 ? 'pending' : runningJob ? 'warning' : 'done'}`}>
-                {!data.approved ? '4. Assessment Locked' : runningJob ? `Assessment Running (#${runningJob.id.slice(0, 8)})` : cvs.length ? `✓ ${cvs.length} CVs Staged` : '4. Upload CVs'}
-              </span>
+              <button
+                type="button"
+                className={`status-pill clickable ${jds.length ? 'done' : 'pending'}`}
+                onClick={() => { setActiveSection('intake'); setControlsOpen(true); }}
+                title="Click to navigate to Step 1: Document Intake"
+              >
+                {jds.length ? `✓ 1. ${jds.length} JD Uploaded` : '1. Intake Needed'}
+              </button>
+              <button
+                type="button"
+                className={`status-pill clickable ${data.approved ? 'done' : data.draft ? 'warning' : 'pending'}`}
+                onClick={() => { setActiveSection('jd'); setControlsOpen(true); }}
+                title="Click to navigate to Step 2: JD Criteria Review"
+              >
+                {data.approved ? `✓ 2. Criteria Approved (Rev ${data.approved.revision})` : data.draft ? '2. Review Draft Criteria' : runningJDJob ? '2. Extracting Criteria…' : '2. Criteria Pending'}
+              </button>
+              <button
+                type="button"
+                className={`status-pill clickable ${!data.approved ? 'pending' : totalWeight === 100 ? 'done' : 'warning'}`}
+                onClick={() => { setActiveSection('weights'); setControlsOpen(true); }}
+                title="Click to navigate to Step 3: Scoring Weights"
+              >
+                {!data.approved ? '3. Weights Pending' : totalWeight === 100 ? `✓ 3. Weights Set (${totalWeight}%)` : `3. Weights ${totalWeight}% (Need 100%)`}
+              </button>
+              <button
+                type="button"
+                className={`status-pill clickable ${!data.approved || cvs.length === 0 ? 'pending' : runningJob ? 'warning' : 'done'}`}
+                onClick={() => { setActiveSection('run'); setControlsOpen(true); }}
+                title="Click to navigate to Step 4: Launch Assessment"
+              >
+                {!data.approved ? '4. Assessment Locked' : runningJob ? `4. Running (#${runningJob.id.slice(0, 8)})` : cvs.length ? `✓ 4. ${cvs.length} CVs Staged` : '4. Upload CVs'}
+              </button>
             </div>
           </div>
           <div className="pipeline-header-actions">
@@ -617,40 +727,117 @@ export function CockpitPage(){
                   <Panel>
                     <div className="card-header">
                       <h3>Job Description</h3>
-                      <Status value={jds.length ? `${jds.length} Uploaded` : 'Missing'} />
+                      <Status value={jds.length ? `${jds.length} Available` : 'Missing'} />
                     </div>
-                    {jds.length ? (
-                      <FormField id="dock-jd-select" label="Active Job Description">
-                        <select
-                          id="dock-jd-select"
-                          value={activeJDId}
-                          onChange={e => setSelectedJDId(e.target.value)}
-                        >
-                          {jds.map(d => <option key={d.id} value={d.id}>{d.filename}</option>)}
-                        </select>
-                      </FormField>
-                    ) : (
-                      <p className="small text-muted">Upload an employer job description to extract evaluation criteria.</p>
-                    )}
-                    <div className="row wrap" style={{ marginTop: 12, gap: 10 }}>
-                      <label className="file-upload-btn btn small">
-                        <PlusIcon size={14} style={{ marginRight: 6 }} />Upload New JD (.docx, .pdf, .txt)
-                        <input
-                          type="file"
-                          accept=".docx,.pdf,.txt,.md"
-                          style={{ display: 'none' }}
-                          onChange={e => { void handleFileUpload('jd', e.target.files); e.target.value = ''; }}
-                        />
-                      </label>
-                      <Button
-                        size="small"
-                        kind="primary"
-                        disabled={!activeJDId || action.busy || Boolean(runningJDJob)}
-                        onClick={handleExtractJD}
+
+                    {/* DUAL-MODE SEGMENTED TOGGLE */}
+                    <div className="segmented-control" style={{ marginBottom: 14 }}>
+                      <button
+                        type="button"
+                        className={`segmented-btn ${jdInputMode === 'text' ? 'active' : ''}`}
+                        onClick={() => setJdInputMode('text')}
                       >
-                        <PlayIcon size={13} style={{ marginRight: 6 }} />{runningJDJob ? 'Extraction in progress in worker…' : 'Extract Criteria with Worker'}
-                      </Button>
+                        <DocumentIcon size={14} style={{ marginRight: 6 }} />
+                        Type / Paste JD
+                      </button>
+                      <button
+                        type="button"
+                        className={`segmented-btn ${jdInputMode === 'upload' ? 'active' : ''}`}
+                        onClick={() => setJdInputMode('upload')}
+                      >
+                        <PlusIcon size={14} style={{ marginRight: 6 }} />
+                        Upload JD File
+                      </button>
                     </div>
+
+                    {jdInputMode === 'text' ? (
+                      <div className="manual-jd-editor">
+                        <FormField id="manual-jd-textarea" label="Job Description Text">
+                          <textarea
+                            id="manual-jd-textarea"
+                            rows={8}
+                            className="text-input"
+                            style={{ width: '100%', minHeight: 180, resize: 'vertical', fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }}
+                            placeholder={"Paste or type full employer job description here...\n\nExample:\nJob Title: Senior Weaving Quality Assurance Specialist\nRequired Qualifications:\n- Minimum 4 years continuous QA experience in modern textile weaving mill or greige fabric manufacturing\n- Operational mastery of ASTM D5430 4-point defect grading system\n- Hands-on experience with high-speed Air-Jet looms (Toyota JAT, Picanol OmniPlus)\nPreferred:\n- ISO 9001:2015 internal auditor certification\n- B.Sc Textile Engineering"}
+                            value={typedJDText}
+                            onChange={e => setTypedJDText(e.target.value)}
+                          />
+                        </FormField>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, flexWrap: 'wrap', gap: 8 }}>
+                          <span className={`small ${jdCharCount > 0 && !jdValidLength ? 'text-danger' : 'text-muted'}`} id="jd-counter-label">
+                            {jdWordCount} words · {jdCharCount} characters
+                            {jdCharCount > 0 && !jdValidLength ? ' (Minimum 50 characters required to extract criteria)' : ''}
+                          </span>
+                          <div className="row" style={{ gap: 8 }}>
+                            <Button
+                              size="small"
+                              disabled={!jdValidLength || action.busy || Boolean(runningJDJob)}
+                              onClick={() => handleSaveTypedJD(false)}
+                            >
+                              Save JD Text
+                            </Button>
+                            <Button
+                              size="small"
+                              kind="primary"
+                              disabled={!jdValidLength || action.busy || Boolean(runningJDJob)}
+                              onClick={() => handleSaveTypedJD(true)}
+                            >
+                              <PlayIcon size={13} style={{ marginRight: 6 }} />
+                              {runningJDJob ? 'Extracting in worker…' : 'Save & Extract Criteria'}
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="jd-upload-mode">
+                        {jds.length ? (
+                          <FormField id="dock-jd-select" label="Active Job Description">
+                            <select
+                              id="dock-jd-select"
+                              value={activeJDId}
+                              onChange={e => setSelectedJDId(e.target.value)}
+                            >
+                              {jds.map(d => <option key={d.id} value={d.id}>{d.filename}</option>)}
+                            </select>
+                          </FormField>
+                        ) : (
+                          <p className="small text-muted">Upload an employer job description file (.docx, .pdf, .txt) to extract evaluation criteria.</p>
+                        )}
+                        <div className="row wrap" style={{ marginTop: 12, gap: 10 }}>
+                          <label className="file-upload-btn btn small">
+                            <PlusIcon size={14} style={{ marginRight: 6 }} />Upload New JD (.docx, .pdf, .txt)
+                            <input
+                              type="file"
+                              accept=".docx,.pdf,.txt,.md"
+                              style={{ display: 'none' }}
+                              onChange={e => { void handleFileUpload('jd', e.target.files); e.target.value = ''; }}
+                            />
+                          </label>
+                          <Button
+                            size="small"
+                            kind="primary"
+                            disabled={!activeJDId || action.busy || Boolean(runningJDJob)}
+                            onClick={handleExtractJD}
+                          >
+                            <PlayIcon size={13} style={{ marginRight: 6 }} />{runningJDJob ? 'Extraction in progress in worker…' : 'Extract Criteria with Worker'}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {jds.length > 0 && jdInputMode === 'text' ? (
+                      <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--border-soft)' }}>
+                        <FormField id="dock-jd-select-existing" label="Or select from previously saved JDs">
+                          <select
+                            id="dock-jd-select-existing"
+                            value={activeJDId}
+                            onChange={e => setSelectedJDId(e.target.value)}
+                          >
+                            {jds.map(d => <option key={d.id} value={d.id}>{d.filename}</option>)}
+                          </select>
+                        </FormField>
+                      </div>
+                    ) : null}
                   </Panel>
 
                   <Panel>
@@ -684,24 +871,68 @@ export function CockpitPage(){
             {/* STEP 2: JD CRITERIA & ROW-IDENTITY EDITOR */}
             {activeSection === 'jd' ? (
               <div className="pipeline-step-view">
-                <div className="card-header">
+                {data.approved && !editingApproved ? (
                   <div>
-                    <strong>Extracted Criteria</strong>
-                    <span className="small text-muted block">
-                      {data.approved ? `Approved Rev ${data.approved.revision} · Frozen` : data.draft ? `Draft Rev ${data.draft.revision}` : 'No JD Extracted'}
-                    </span>
-                  </div>
-                  {data.draft ? (
-                    <div className="row" style={{ gap: 6 }}>
-                      <Button size="small" disabled={action.busy || draftRows.length === 0} onClick={() => handleSaveJD(false)}>
-                        Save Draft
-                      </Button>
-                      <Button size="small" kind="primary" disabled={action.busy || draftRows.length === 0} onClick={() => handleSaveJD(true)}>
-                        Approve JD & Next
-                      </Button>
+                    <div className="jd-approved-hero">
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ color: 'var(--brand-green)' }}><CheckCircleIcon size={20} /></span>
+                          <strong style={{ fontSize: 16 }}>Approved Job Description · Revision {data.approved.revision} (Frozen)</strong>
+                        </div>
+                        <p className="small text-muted" style={{ margin: '4px 0 0 28px' }}>
+                          {data.approved.body.requirements.length} employer requirements certified and locked for Protocol 58 scoring. Existing jobs retain this revision.
+                        </p>
+                      </div>
+                      <div className="row wrap" style={{ gap: 8 }}>
+                        <Button size="small" onClick={() => setEditingApproved(true)}>
+                          Edit New Revision
+                        </Button>
+                        <Button size="small" kind="primary" disabled={!activeJDId || action.busy || Boolean(runningJDJob)} onClick={handleExtractJD}>
+                          <PlayIcon size={13} style={{ marginRight: 6 }} />{runningJDJob ? 'Extracting in worker…' : 'Re-extract JD with Worker'}
+                        </Button>
+                      </div>
                     </div>
-                  ) : null}
-                </div>
+
+                    <div className="jd-approved-tag-grid">
+                      {approvedRequirements.map((req, idx) => (
+                        <div key={req.requirement_id || idx} className="jd-approved-tag-card">
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <span className="mono small font-bold" style={{ color: 'var(--brand-green)' }}>{req.requirement_id || `REQ-${idx + 1}`}</span>
+                            <Status value={req.priority} />
+                          </div>
+                          <strong style={{ fontSize: 13, lineHeight: 1.4 }}>{cleanReqTitle(req.requirement_id, req.name)}</strong>
+                          <span className="small text-muted" style={{ textTransform: 'capitalize' }}>Type: {(req as { kind?: string; type?: string }).kind || (req as { kind?: string; type?: string }).type || 'skill'}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="card-header">
+                      <div>
+                        <strong>Extracted Criteria</strong>
+                        <span className="small text-muted block">
+                          {data.approved ? `Approved Rev ${data.approved.revision} · Frozen` : data.draft ? `Draft Rev ${data.draft.revision}` : 'No JD Extracted'}
+                        </span>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        {data.approved ? (
+                          <Button size="small" onClick={() => setEditingApproved(false)}>
+                            Cancel & View Approved JD
+                          </Button>
+                        ) : null}
+                        {data.draft ? (
+                          <>
+                            <Button size="small" disabled={action.busy || draftRows.length === 0} onClick={() => handleSaveJD(false)}>
+                              Save Draft
+                            </Button>
+                            <Button size="small" kind="primary" disabled={action.busy || draftRows.length === 0} onClick={() => handleSaveJD(true)}>
+                              Approve JD & Next
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
 
                 {runningJDJob ? (
                   <Panel style={{ textAlign: 'center', padding: '36px 20px' }}>
@@ -859,6 +1090,8 @@ export function CockpitPage(){
                       <PlusIcon size={14} style={{ marginRight: 6 }} />Add Source-Backed Criterion
                     </Button>
                   </div>
+                )}
+                  </>
                 )}
               </div>
             ) : null}
@@ -1085,7 +1318,7 @@ export function CockpitPage(){
                       disabled={!data.approved || cvs.length === 0 || action.busy || Boolean(runningJob)}
                       onClick={handleStartAssessment}
                     >
-                      <PlayIcon size={14} style={{ marginRight: 6 }} />{runningJob ? `Assessment #${runningJob.id.slice(0, 8)} in progress…` : `Start Assessment (${cvs.length} Staged CVs)`}
+                      <PlayIcon size={14} style={{ marginRight: 6 }} />{runningJob ? `Assessment #${runningJob.id.slice(0, 8)} in progress…` : activeJob ? `Start New Assessment (${cvs.length} Staged CVs)` : `Start Assessment (${cvs.length} Staged CVs)`}
                     </Button>
                     {runningJob ? (
                       <p className="small text-muted" style={{ textAlign: 'center', marginTop: 8 }}>
@@ -1191,11 +1424,20 @@ export function CockpitPage(){
                             {row.rank !== null ? `#${row.rank}` : '—'}
                           </td>
                           <td>
-                            <strong>{row.candidate}</strong>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                              <strong>{row.candidate}</strong>
+                              {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+                                <span className="badge danger small" style={{ fontSize: 10, padding: '1px 5px' }}>
+                                  Unreadable Scanned PDF
+                                </span>
+                              ) : null}
+                            </div>
                             <span className="mono small text-muted block">{row.candidate_id.slice(0, 10)}</span>
                           </td>
                           <td>
-                            {scoreVal !== null ? (
+                            {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+                              <span className="badge danger small">OCR Required</span>
+                            ) : scoreVal !== null ? (
                               <div className="score-meter-wrap">
                                 <span className="score-text mono font-bold">{scoreVal.toFixed(1)}%</span>
                                 <div className="mini-progress-bar">
@@ -1215,12 +1457,12 @@ export function CockpitPage(){
                               kind={isSelected ? 'primary' : 'subtle'}
                               onClick={(e: MouseEvent<HTMLButtonElement>) => {
                                 e.stopPropagation();
-                                setSelectedCandidateId(row.candidate_id);
+                                handleViewWhyAndDetails(row.candidate_id);
                               }}
                               title={`Inspect evidence & ranking rationale for ${row.candidate}`}
                             >
                               <DocumentIcon size={13} style={{ marginRight: 5 }} />
-                              Why & Details
+                              {isSelected ? 'Hide Details' : 'Why & Details'}
                             </Button>
                           </td>
                         </tr>
@@ -1248,7 +1490,9 @@ export function CockpitPage(){
                           <span className="mono small text-muted block">{row.candidate_id.slice(0, 10)}</span>
                         </div>
                         <div className="mobile-candidate-score-col">
-                          {scoreVal !== null ? (
+                          {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+                            <span className="badge danger small">OCR Required</span>
+                          ) : scoreVal !== null ? (
                             <span className="score-text mono font-bold">{scoreVal.toFixed(1)}%</span>
                           ) : (
                             <span className="badge warning small">Pending</span>
@@ -1266,11 +1510,11 @@ export function CockpitPage(){
                           kind={isSelected ? 'primary' : 'subtle'}
                           onClick={(e: MouseEvent<HTMLButtonElement>) => {
                             e.stopPropagation();
-                            setSelectedCandidateId(row.candidate_id);
+                            handleViewWhyAndDetails(row.candidate_id);
                           }}
                         >
                           <DocumentIcon size={13} style={{ marginRight: 5 }} />
-                          Why & Details
+                          {isSelected ? 'Hide Details' : 'Why & Details'}
                         </Button>
                       </div>
                     </div>
@@ -1301,52 +1545,78 @@ export function CockpitPage(){
           </div>
         </Panel>
 
-        {/* 3.5 WHY CANDIDATES RANKED THIS WAY (Image 3) */}
+        {/* 3.5 WHY CANDIDATES RANKED THIS WAY (Collapsible Accordion) */}
         {rankings.rows.length > 0 ? (
-          <Panel className="ranking-explanations-panel" style={{ marginTop: 20 }}>
-            <div className="section-eyebrow">RANKING EXPLAINED</div>
-            <h2 className="section-title" style={{ margin: '4px 0 4px 0' }}>Why candidates ranked this way</h2>
-            <p className="section-subtitle" style={{ margin: '0 0 16px 0', color: 'var(--text-muted)' }}>
-              One clear explanation per candidate. Detailed evidence is available below.
-            </p>
-
-            <div className="ranking-explanations-list">
-              {rankings.rows.map(row => {
-                const isSelected = selectedCandidateId === row.candidate_id;
-                const scoreStr = row.weighted_score !== null ? `${row.weighted_score.toFixed(2)}%` : 'Provisional';
-                return (
-                  <div
-                    key={row.candidate_id}
-                    className={`ranking-explanation-card ${isSelected ? 'selected' : ''}`}
-                    onClick={() => setSelectedCandidateId(row.candidate_id)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        setSelectedCandidateId(row.candidate_id);
-                      }
-                    }}
-                  >
-                    <div className="explanation-rank-badge mono">
-                      #{row.rank !== null ? row.rank : '—'}
-                    </div>
-                    <div className="explanation-card-content">
-                      <div className="explanation-card-header">
-                        <span className="explanation-candidate-name">{row.candidate}</span>
-                        <span className="explanation-candidate-score mono">{scoreStr}</span>
-                      </div>
-                      <p className="explanation-card-body">
-                        {row.placement_reason ||
-                          (row.rank === 1
-                            ? `Top-ranked at ${scoreStr} because the current JD weights favor the candidate's verified matches. This is the highest verified weighted total.`
-                            : `Rank #${row.rank ?? '—'} at ${scoreStr}. The position reflects verified evidence contributions.`)}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
+          <div className="why-accordion-container" id="ranking-explained-section" style={{ marginTop: 20 }}>
+            <div
+              className="why-accordion-header"
+              onClick={() => setRankingExplainedOpen(v => !v)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') setRankingExplainedOpen(v => !v); }}
+            >
+              <div>
+                <div className="section-eyebrow" style={{ fontSize: 11, fontWeight: 700, color: 'var(--brand-green)', letterSpacing: '0.06em' }}>
+                  RANKING EXPLAINED
+                </div>
+                <h3 style={{ margin: '3px 0 0', fontSize: 16 }}>
+                  Why candidates ranked this way ({rankings.rows.length} candidates)
+                </h3>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className="small text-muted">{rankingExplainedOpen ? 'Click to collapse' : 'Click to expand'}</span>
+                <Button size="small" kind="subtle" onClick={(e: MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); setRankingExplainedOpen(v => !v); }}>
+                  {rankingExplainedOpen ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
+                  <span style={{ marginLeft: 4 }}>{rankingExplainedOpen ? 'Collapse' : 'Expand'}</span>
+                </Button>
+              </div>
             </div>
-          </Panel>
+
+            {rankingExplainedOpen ? (
+              <div className="ranking-explanations-list" style={{ padding: '16px 20px' }}>
+                {rankings.rows.map(row => {
+                  const isSelected = selectedCandidateId === row.candidate_id;
+                  const scoreStr = row.weighted_score !== null ? `${row.weighted_score.toFixed(2)}%` : 'Provisional';
+                  return (
+                    <div
+                      key={row.candidate_id}
+                      className={`ranking-explanation-card ${isSelected ? 'selected' : ''}`}
+                      onClick={() => handleViewWhyAndDetails(row.candidate_id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          handleViewWhyAndDetails(row.candidate_id);
+                        }
+                      }}
+                    >
+                      <div className="explanation-rank-badge mono">
+                        #{row.rank !== null ? row.rank : '—'}
+                      </div>
+                      <div className="explanation-card-content">
+                        <div className="explanation-card-header">
+                          <span className="explanation-candidate-name">{row.candidate}</span>
+                          {row.evaluation_mode === 'unreadable_scanned_pdf' ? (
+                            <span className="badge danger small">OCR Required</span>
+                          ) : (
+                            <span className="explanation-candidate-score mono">{scoreStr}</span>
+                          )}
+                        </div>
+                        <p className="explanation-card-body">
+                          {row.evaluation_mode === 'unreadable_scanned_pdf'
+                            ? 'Unreadable Scanned PDF · No extractable digital text layer found in document. Candidate isolated from scoring to avoid false negative evaluation. Transcribe with OCR before running assessment.'
+                            : row.placement_reason ||
+                              (row.rank === 1
+                                ? `Top-ranked at ${scoreStr} because the current JD weights favor the candidate's verified matches. This is the highest verified weighted total.`
+                                : `Rank #${row.rank ?? '—'} at ${scoreStr}. The position reflects verified evidence contributions.`)}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         {/* 4. CANDIDATE FULL DETAIL & WHY SECTION (MOUNTED BELOW THE TABLE) */}

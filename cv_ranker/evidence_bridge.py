@@ -18,12 +18,12 @@ _PERFORMED_ACTION = re.compile(
     r"\b(?:built|trained|implemented|developed|designed|delivered|created|"
     r"integrated|deployed|operated|evaluated|orchestrated|automated|maintained)\b", re.I)
 _BRIDGE_COMPARISON = re.compile(
-    r"(?:\b(?:same|equivalent|comparable)\b.{0,190}?"
-    r"\b(?:functions?|functionality|workflows?|capabilities|duties|tasks|responsibilities)\b"
-    r".{0,140}?\b(?:achieved|performed|implemented|built|handled|done|using|with|by)\b|"
-    r"\b(?:transferable|similar|overlapping|comparable)\b.{0,100}?"
+    r"(?:\b(?:same|equivalent|comparable|similar|alternative)\b.{0,190}?"
+    r"\b(?:functions?|functionality|workflows?|capabilities|duties|tasks|responsibilities|tools?|stack|frameworks?|libraries)\b"
+    r".{0,140}?\b(?:achieved|performed|implemented|built|handled|done|using|with|by|instead\s+of|migrated\s+from|transitioned\s+from)\b|"
+    r"\b(?:transferable|similar|overlapping|comparable|adjacent)\b.{0,100}?"
     r"\b(?:functions?|functionality|workflows?|capabilities|duties|tasks|"
-    r"responsibilities|design|patterns?|methods?|approach|process(?:es|ing)?)\b)", re.I)
+    r"responsibilities|design|patterns?|methods?|approach|process(?:es|ing)?|stack|experience)\b)", re.I)
 _OVERLAP_FILLER = {"these", "those", "about", "their", "other", "which", "would", "often",
                    "using", "built", "model", "models", "functions", "tools", "platform", "system"}
 
