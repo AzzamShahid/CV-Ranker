@@ -130,9 +130,15 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                 progress=checkpoint,
                 ranker_factory=ranker_factory)
             from concurrent.futures import ThreadPoolExecutor, as_completed
-            is_cloud = request.get('settings', {}).get('provider') == 'openrouter'
-            default_concurrency = 1 if (is_cloud or os.getenv('TEXTILEHR_TESTING') == '1') else 2
+            env_concurrency = os.getenv("WORKER_CANDIDATE_CONCURRENCY") or os.getenv("TEXTILEHR_WORKER_CONCURRENCY")
+            if env_concurrency:
+                default_concurrency = int(env_concurrency)
+            elif 'PYTEST_CURRENT_TEST' in os.environ:
+                default_concurrency = 1
+            else:
+                default_concurrency = 3
             max_concurrency = max(1, min(8, int(
+                os.getenv("WORKER_CANDIDATE_CONCURRENCY") or
                 os.getenv("TEXTILEHR_WORKER_CONCURRENCY") or
                 request.get('settings', {}).get('max_concurrency', default_concurrency)
             )))
@@ -184,7 +190,9 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                             delay = metrics.get('provider_retry_after_seconds')
                             if delay is None and getattr(ranker, 'llm', None) is not None:
                                 delay = getattr(ranker.llm, 'last_retry_after_seconds', None)
-                            wait_s = float(delay) if (isinstance(delay, (int, float)) and delay > 0) else (3.0 * (2 ** attempt))
+                            import random
+                            jitter = random.uniform(0.1, 1.0)
+                            wait_s = (float(delay) + jitter) if (isinstance(delay, (int, float)) and delay > 0) else (3.0 * (2 ** attempt) + jitter)
                             time.sleep(wait_s)
                             if getattr(ranker, 'llm', None) is not None:
                                 ranker.llm.disabled_reason = None
@@ -192,6 +200,8 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
 
                         return position, doc_id, response, candidate, segments, key, metrics
 
+                    except (StopRequested, Conflict):
+                        raise
                     except (DocumentError, NotFound) as exc:
                         # An unreadable CV is an INPUT failure, never a candidate
                         # negative or an invented source. Commit it as incomplete
@@ -205,13 +215,40 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                             errors=[str(exc) if is_scanned else 'Candidate source could not be fully read; reupload or repair the document before reassessment.'],
                         )
                         return position, doc_id, None, candidate, [], None, {}
-                    except Exception:
+                    except Exception as exc:
                         if getattr(ranker, 'llm', None) is not None:
                             ranker.llm.disabled_reason = None
-                        if attempt < max_retries - 1:
-                            time.sleep(3.0 * (2 ** attempt))
+                        is_transient = False
+                        delay = None
+                        try:
+                            from cv_ranker.llm import OpenRouterHTTPError
+                            if isinstance(exc, OpenRouterHTTPError) and (exc.status_code == 429 or exc.status_code >= 500):
+                                is_transient = True
+                                delay = exc.retry_after_seconds
+                        except ImportError:
+                            pass
+                        err_str = str(exc).lower()
+                        if any(w in err_str for w in ("429", "rate limit", "502", "503", "504", "529", "timeout", "timed out")):
+                            is_transient = True
+                        if is_transient and attempt < max_retries - 1:
+                            import random
+                            jitter = random.uniform(0.1, 1.0)
+                            wait_s = (float(delay) + jitter) if (isinstance(delay, (int, float)) and delay > 0) else (3.0 * (2 ** attempt) + jitter)
+                            time.sleep(wait_s)
                             continue
-                        raise
+                        if attempt < max_retries - 1:
+                            import random
+                            time.sleep(3.0 * (2 ** attempt) + random.uniform(0.1, 0.5))
+                            continue
+                        # Final attempt failure: isolate fault cleanly so sibling candidates proceed
+                        candidate = CandidateResult(
+                            candidate_name=(doc['filename'] if doc else 'Unavailable candidate source'),
+                            candidate_source=doc_id, primary_score=None,
+                            evaluation_mode='failed',
+                            score_basis='Candidate evaluation error',
+                            errors=[f'Candidate evaluation error: {type(exc).__name__}: {str(exc)[:200]}'],
+                        )
+                        return position, doc_id, None, candidate, [], None, {}
 
             rate_limit_pause = None
             def commit_eval_result(position: int, doc_id: str, response, candidate, segments, key, metrics):
@@ -268,10 +305,14 @@ def process_claim(store: Store, job_id: str, worker_id: str, fence: int,
                     futures = [executor.submit(eval_one_candidate, pos, cid)
                                for pos, cid in enumerate(request['candidate_ids'])]
                     for fut in as_completed(futures):
-                        checkpoint('Checking cancel status')
-                        res = fut.result()
-                        commit_eval_result(*res)
-                        checkpoint('Candidate committed')
+                        try:
+                            res = fut.result()
+                            commit_eval_result(*res)
+                            checkpoint('Candidate committed')
+                        except StopRequested:
+                            for f in futures:
+                                f.cancel()
+                            raise
             else:
                 for position, doc_id in enumerate(request['candidate_ids']):
                     checkpoint('Checking cancel status')

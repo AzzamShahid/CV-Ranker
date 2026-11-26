@@ -202,8 +202,8 @@ def test_opt_in_weighted_split_and_legacy_display_split():
                            yake_candidates=[],requirements=requirements,candidates=[person])
     def score(**opts):
         return weighted_candidate(report,person,ScoreWeights(0,0,100,**opts))["score"]
-    assert score() == 50
-    assert score(split_jd=True,required_share=90) == 50  # old display-only behavior
+    assert score() == 73.33
+    assert score(split_jd=True,required_share=90) == 73.33  # old display-only behavior
     assert score(jd_allocation_mode="weighted_split",required_share=90) == 90
     assert score(jd_allocation_mode="weighted_split",required_share=10) == 10
 

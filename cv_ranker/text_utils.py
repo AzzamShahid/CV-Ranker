@@ -521,25 +521,29 @@ def _coordinated_denial_scope(text: str, target: str) -> bool:
         prefix = source[start:hit.start()]
         if len(prefix) > 190:
             prefix = prefix[-190:]
-        # "has not used A or B", "no experience with A, B, C" and
-        # "no professional A, B or C experience claimed".
+        # "has not used A or B", "no experience with A, B, C",
+        # "no professional A, B or C experience claimed", and
+        # "did not implement professional A, B, C or D".
         cue = re.search(
-            r"\b(?:no\s+(?:direct\s+|hands-on\s+|professional\s+|practical\s+)?"
+            r"\b(?P<cue_head>"
+            r"no\s+(?:direct\s+|hands-on\s+|professional\s+|practical\s+)?"
             r"(?:(?:experience|knowledge|exposure|proficiency)\s+(?:with|in|of|using)\s+)?|"
             r"without\s+(?:using\s+)?|"
-            r"(?:have|has|had|did)\s+not\s+(?:used?|worked\s+with|developed|built)\s+|"
-            r"never\s+(?:used|worked\s+with|developed)\s+|"
-            r"(?:haven't|hasn't|didn't)\s+(?:used?|worked\s+with|developed)\s+)"
-            r"[^.;!?]{0,170}$",
+            r"(?:have|has|had|did)\s+not\s+(?:used?|work(?:ed)?\s+with|develop(?:ed)?|buil(?:d|t)|implement(?:ed)?|deploy(?:ed)?|train(?:ed)?|deliver(?:ed)?|creat(?:e|ed)|ship(?:ped)?)\s+|"
+            r"never\s+(?:used?|work(?:ed)?\s+with|develop(?:ed)?|buil(?:d|t)|implement(?:ed)?|deploy(?:ed)?|train(?:ed)?|deliver(?:ed)?|creat(?:e|ed)|ship(?:ped)?)\s+|"
+            r"(?:haven't|hasn't|didn't)\s+(?:used?|work(?:ed)?\s+with|develop(?:ed)?|buil(?:d|t)|implement(?:ed)?|deploy(?:ed)?|train(?:ed)?|deliver(?:ed)?|creat(?:e|ed)|ship(?:ped)?)\s+"
+            r")"
+            r"(?P<items>[^.;!?]{0,170})$",
             prefix,
+            flags=re.IGNORECASE,
         )
         if not cue:
             continue
-        between = prefix[cue.start():]
-        if re.search(r"\b(?:but|however|although|whereas|except|yet)\b", between):
+        items = cue.group('items')
+        if re.search(r"\b(?:but|however|although|whereas|except|yet)\b", items, flags=re.IGNORECASE):
             continue
         # The cue must be attached to a list, not a separate action clause.
-        if re.search(r"\b(?:built|developed|implemented|deployed|trained|created)\b", between):
+        if re.search(r"\b(?:built|developed|implemented|deployed|trained|created)\b", items, flags=re.IGNORECASE):
             continue
         return True
     return False
@@ -561,15 +565,23 @@ def _coordinated_learning_scope(text: str, target: str) -> bool:
                     source.rfind('?', 0, hit.start()), source.rfind('. ', 0, hit.start())) + 1
         prefix = source[start:hit.start()][-190:]
         cue = re.search(
-            r"\b(?:(?:currently\s+)?(?:learning|exploring|studying)\s+|"
+            r"\b(?P<cue_head>"
+            r"(?:currently\s+)?(?:learning|exploring|studying)\s+|"
             r"(?:plans?|planning|intends?|hopes?|wants?)\s+to\s+(?:learn|study|explore)\s+|"
-            r"(?:currently\s+)?(?:training|experimenting)\s+(?:in|on|with)\s+)"
-            r"[^.;!?]{0,170}$",
+            r"(?:currently\s+)?(?:training|experimenting)\s+(?:in|on|with)\s+|"
+            r"(?:currently\s+)?taking\s+(?:(?:introductory|beginner|online|university|college|academic)\s+)?(?:courses?|classes?)\s+(?:in|on|for)?\s*|"
+            r"(?:currently\s+)?taking\s+(?:(?:introductory|beginner|online)\s+)?|"
+            r"enrolled\s+in\s+(?:(?:introductory|beginner|online)\s+)?(?:courses?|classes?)\s+(?:in|on|for)?\s*|"
+            r"(?:currently\s+)?following\s+(?:[^.;!?]{0,30}\s+)?(?:tutorials?|guides?|walkthroughs?)\s+(?:in|on|for)?\s*"
+            r")"
+            r"(?P<items>[^.;!?]{0,170})$",
             prefix,
+            flags=re.IGNORECASE,
         )
         if not cue:
             continue
-        if cue.group(0).startswith('learning '):
+        cue_head = cue.group('cue_head')
+        if cue_head.strip() == "learning" or cue_head.startswith("learning "):
             # 'Deep learning and X' describes a discipline, not the act of
             # learning X. Require affirmative learning grammar to bind a list.
             before = prefix[:cue.start()].rstrip()
@@ -580,10 +592,10 @@ def _coordinated_learning_scope(text: str, target: str) -> bool:
                         'just', 'still', 'only', 'started', 'began',
                     })):
                 continue
-        between = prefix[cue.start():]
-        if re.search(r"\b(?:but|however|although|whereas|except|yet)\b", between):
+        items = cue.group('items')
+        if re.search(r"\b(?:but|however|although|whereas|except|yet)\b", items, flags=re.IGNORECASE):
             continue
-        if re.search(r"\b(?:built|developed|implemented|deployed|shipped|delivered|created)\b", between):
+        if re.search(r"\b(?:built|developed|implemented|deployed|shipped|delivered|created)\b", items, flags=re.IGNORECASE):
             continue
         return True
     return False
@@ -645,6 +657,11 @@ def classify_requirement_tone(
         rf"\bworked\s+with\s+a\s+team\s+that\s+used\s+{q}",
         rf"\b(?:the\s+)?team\s+used\s+{q}",
         rf"\b(?:the\s+)?project\s+(?:planned\s+to\s+use|planned\s+to\s+migrate\s+to)\s+{q}",
+        rf"\b(?:did\s+not|didn['’]?t|have\s+not|haven['’]?t|has\s+not|hasn['’]?t|had\s+not)\s+(?:implement|deploy|train|build|develop|create|ship|deliver|use|work\s+(?:with|on))\s+(?:(?:professional|production|commercial|direct)\s+)?{q}\b",
+        rf"\b{q}\b[^.;!?]{{0,60}}\bnot\s+yet\s+(?:implemented|deployed|built|integrated|released|developed)\b",
+        rf"\bplanned\s+[^.;!?]{{0,60}}\b{q}\b[^.;!?]{{0,60}}\b(?:not\s+yet|unimplemented|pending)\b",
+        rf"\b(?:model\s+)?not\s+(?:deployed\s+or\s+independently\s+|independently\s+)?evaluated\b",
+        rf"\b{q}\b\s+not\s+(?:deployed|independently\s+evaluated|evaluated|in\s+production)\b",
     ]
     if any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in negative_patterns):
         return "negated"
@@ -661,7 +678,8 @@ def classify_requirement_tone(
             r"\bnever\s+(?:used|worked\s+(?:with|on)|operated)\b",
             r"\b(?:i|we|they|he|she)\s+(?:have|has)\s+not\s+(?:used|worked\s+(?:with|on))\b",
             r"\b(?:i|we|they|he|she)\s+haven['’]?t\s+(?:used|worked\s+(?:with|on))\b",
-            r"\b(?:i|we|they|he|she)\s+(?:did\s+not|didn['’]?t)\s+(?:use|work\s+(?:with|on))\b",
+            r"\b(?:i|we|they|he|she)\s+(?:did\s+not|didn['’]?t)\s+(?:use|work\s+(?:with|on)|implement|deploy|train|develop|build)\b",
+            r"\b(?:did\s+not|didn['’]?t)\s+(?:use|work\s+(?:with|on)|implement|deploy|train|develop|build)\b",
         ]
         contrast = re.compile(
             r"\b(?:but|however|although|yet)\b|"
@@ -701,6 +719,11 @@ def classify_requirement_tone(
         rf"\btheoretical\s+(?:knowledge|understanding|familiarity)\s+(?:of|with|in)\s+{q}",
         rf"\bcoursework\s+(?:included|covered|involving)\s+{q}",
         rf"\bskills?\s+(?:i|we)?\s*(?:want|plan)\s+to\s+learn\s+{q}",
+        rf"\b(?:currently\s+)?taking\s+[^.;!?]{{0,60}}\b{q}\b[^.;!?]{{0,60}}\b(?:courses?|classes?)\b",
+        rf"\bfollowing\s+[^.;!?]{{0,60}}\b{q}\b[^.;!?]{{0,60}}\btutorials?\b",
+        rf"\b{q}\b[^.;!?]{{0,40}}\btutorial\s+notebooks?\b",
+        rf"\bfollowing\s+[^.;!?]{{0,40}}\btutorial\s+notebooks?\b",
+        rf"\bplanned\s+(?:[^.;!?]{{0,30}}\s+)?{q}\b",
     ]
     if any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in uncertain_patterns):
         return "uncertain"
@@ -710,7 +733,7 @@ def classify_requirement_tone(
         scoped_uncertain_cues = [
             r"\bcurrently\s+learning\b",
             r"\bplanning\s+to\s+learn\b",
-    r"\bwant(?:s)?\s+to\s+learn\b",
+            r"\bwant(?:s)?\s+to\s+learn\b",
             r"\binterested\s+in\s+learning\b",
             r"\bcurrently\s+studying\b",
             r"\bcurrently\s+training\b",
@@ -719,6 +742,8 @@ def classify_requirement_tone(
             r"\bstudying\b",
             r"\b(?:some|basic|limited|introductory)\s+exposure\s+(?:to|with|in)\b",
             r"\b(?:basic|limited)\s+(?:familiarity|knowledge)\s+(?:with|in|of)\b",
+            r"\b(?:currently\s+)?taking\s+(?:(?:introductory|beginner|online)\s+)?(?:courses?|classes?)\b",
+            r"\bfollowing\s+(?:[^.;!?]{0,30}\s+)?(?:tutorials?|tutorial\s+notebooks?)\b",
         ]
         contrast = re.compile(r"\b(?:but|however|although|yet)\b", flags=re.IGNORECASE)
         for cue_pattern in scoped_uncertain_cues:

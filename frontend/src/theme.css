@@ -2064,6 +2064,15 @@ th, td {
     min-height: 44px !important;
     height: 44px !important;
   }
+  .segmented-control {
+    width: 100% !important;
+    display: flex !important;
+  }
+  .segmented-btn {
+    flex: 1 !important;
+    min-height: 44px !important;
+    min-width: 44px !important;
+  }
 }
 
 /* Structured Why / Placement Reasoning Cards */

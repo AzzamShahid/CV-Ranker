@@ -102,16 +102,37 @@ def allocation_bucket(req: ValidatedRequirement) -> str:
 
 
 def even_requirement_shares(requirements: list[ValidatedRequirement]) -> dict[str, float]:
-    """Full-precision equal category shares (avoid rounding bias across JD items)."""
+    """Full-precision category shares with Required carrying 2.75x weight of Preferred in JD."""
     buckets: dict[str, list[str]] = {}
     for req in requirements:
         buckets.setdefault(allocation_bucket(req), []).append(req.requirement_id)
     if len({r.requirement_id for r in requirements}) != len(requirements):
         raise ValueError("Frozen JD requirement IDs must be unique")
     result: dict[str, float] = {}
-    for ids in buckets.values():
-        for identifier in ids:
-            result[identifier] = 100.0 / len(ids)
+    for bucket_name, ids in buckets.items():
+        if bucket_name == "jd":
+            req_ids = [r.requirement_id for r in requirements
+                       if allocation_bucket(r) == "jd" and jd_scoring_group(r) == "required"]
+            pref_ids = [r.requirement_id for r in requirements
+                        if allocation_bucket(r) == "jd" and jd_scoring_group(r) == "preferred"]
+            if req_ids and pref_ids:
+                # Enforce 2.75x asymmetry between Required and Preferred JD criteria (in [2.5, 3.0])
+                asymmetry_ratio = 2.75
+                pref_share = 100.0 / (len(req_ids) * asymmetry_ratio + len(pref_ids))
+                req_share = asymmetry_ratio * pref_share
+                for rid in req_ids:
+                    result[rid] = req_share
+                for rid in pref_ids:
+                    result[rid] = pref_share
+            elif req_ids:
+                for rid in req_ids:
+                    result[rid] = 100.0 / len(req_ids)
+            elif pref_ids:
+                for rid in pref_ids:
+                    result[rid] = 100.0 / len(pref_ids)
+        else:
+            for identifier in ids:
+                result[identifier] = 100.0 / len(ids)
     return result
 
 

@@ -64,7 +64,7 @@ def test_RECENT001_missing_row_has_provisional_floor_but_no_completed_assessment
     original=partial.model_dump()
     w=ScoreWeights(0,0,100)
     assert weighted_candidate(full,partial,w)['possible_ceiling']==100
-    assert weighted_candidate(full,partial,w)['score']==50
+    assert weighted_candidate(full,partial,w)['score']==73.33
     assert partial.model_dump()==original
     empty=partial.model_copy(update={'assessments':[],'primary_score':None})
     assert weighted_candidate(full,empty,w)['score'] is None

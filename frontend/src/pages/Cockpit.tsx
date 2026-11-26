@@ -465,14 +465,41 @@ export function CockpitPage(){
   // Assessment Dispatcher
   const [assessmentConfig, setAssessmentConfig] = useState<RunSettings>(() => defaultRunSettings(settings.configured_provider));
   const handleStartAssessment = () => void action.run(async () => {
-    if (!data.approved) throw new Error('Approve the JD before starting an assessment.');
+    let approvedId = data.approved?.id;
+    if (!approvedId) {
+      if (jdInputMode === 'text' && typedJDText.trim().length >= 50) {
+        action.setNotice('Uploading typed job description and extracting criteria in worker…');
+        const file = new File([new Blob([typedJDText.trim()], { type: 'text/plain;charset=utf-8' })], 'manual_job_description.txt');
+        const uploaded = await client.upload(workspaceId, 'jd', file);
+        const extractReq = { document_id: uploaded.id, provider, use_llm: llm, unified: false, yake_top_k: yake };
+        const intentKey = 'jd-extract-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        const extractJob = await client.startJD(workspaceId, uploaded.id, extractReq, intentKey);
+        setSelectedJobId(extractJob.id);
+        let jobSnap = extractJob;
+        while (!isTerminalJob(jobSnap.state)) {
+          await new Promise(r => setTimeout(r, 1200));
+          jobSnap = await client.getJob(workspaceId, extractJob.id);
+        }
+        if (jobSnap.state !== 'completed') {
+          throw new Error(`JD criteria extraction failed: ${jobSnap.error_message || jobSnap.state}`);
+        }
+        const jdState = await client.getJD(workspaceId);
+        if (!jdState.draft) throw new Error('No criteria draft produced from job description');
+        const draftDetail = await client.getDraft(workspaceId, jdState.draft.id);
+        const approvedRev = await client.approveJD(workspaceId, draftDetail.id, draftDetail.revision, draftDetail.rows || []);
+        approvedId = approvedRev.id;
+        await refresh();
+      } else {
+        throw new Error('Approve the JD before starting an assessment.');
+      }
+    }
     if (!cvs.length) throw new Error('Upload at least one candidate CV.');
     const candIds = cvs.map(c => c.id);
-    const req = { candidate_ids: candIds, approved_revision_id: data.approved.id, ...assessmentConfig };
+    const req = { candidate_ids: candIds, approved_revision_id: approvedId, ...assessmentConfig };
     startDistinctIntent(workspaceId, 'assess');
     const job = await submitOnce(workspaceId, 'assess', req,
       k => client.getSubmission(workspaceId, k),
-      k => client.startAssessment(workspaceId, candIds, data.approved!.id, assessmentConfig, k)
+      k => client.startAssessment(workspaceId, candIds, approvedId!, assessmentConfig, k)
     );
     setSelectedJobId(job.id);
     setObsEpoch(v => v + 1);
@@ -731,7 +758,7 @@ export function CockpitPage(){
                     </div>
 
                     {/* DUAL-MODE SEGMENTED TOGGLE */}
-                    <div className="segmented-control" style={{ marginBottom: 14 }}>
+                    <div className="segmented-control" style={{ marginBottom: 10 }}>
                       <button
                         type="button"
                         className={`segmented-btn ${jdInputMode === 'text' ? 'active' : ''}`}
@@ -748,6 +775,16 @@ export function CockpitPage(){
                         <PlusIcon size={14} style={{ marginRight: 6 }} />
                         Upload JD File
                       </button>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap', gap: 6 }}>
+                      <span className="badge small primary" id="active-jd-source-badge">
+                        Active Source: {jdInputMode === 'text' ? 'Typed Text' : 'Uploaded File'}
+                      </span>
+                      {typedJDText.trim().length > 0 && jdInputMode === 'upload' ? (
+                        <span className="small text-muted" id="preserved-draft-indicator">
+                          Draft preserved: {jdWordCount} words
+                        </span>
+                      ) : null}
                     </div>
 
                     {jdInputMode === 'text' ? (
@@ -851,6 +888,7 @@ export function CockpitPage(){
                     <label className="file-upload-btn btn small primary" style={{ marginTop: 12 }}>
                       <PlusIcon size={14} style={{ marginRight: 6 }} />Upload Candidate CVs (Batch)
                       <input
+                        id="dock-upload-cv"
                         type="file"
                         multiple
                         accept=".docx,.pdf,.txt,.md"
@@ -1315,7 +1353,7 @@ export function CockpitPage(){
                     <Button
                       kind="primary"
                       style={{ width: '100%' }}
-                      disabled={!data.approved || cvs.length === 0 || action.busy || Boolean(runningJob)}
+                      disabled={(!data.approved && !(jdInputMode === 'text' && jdValidLength)) || cvs.length === 0 || action.busy || Boolean(runningJob)}
                       onClick={handleStartAssessment}
                     >
                       <PlayIcon size={14} style={{ marginRight: 6 }} />{runningJob ? `Assessment #${runningJob.id.slice(0, 8)} in progress…` : activeJob ? `Start New Assessment (${cvs.length} Staged CVs)` : `Start Assessment (${cvs.length} Staged CVs)`}

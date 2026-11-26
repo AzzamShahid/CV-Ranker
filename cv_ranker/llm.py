@@ -433,6 +433,7 @@ class OpenRouterStructuredLLM(StructuredLLM):
                     {"role": "user", "content": task},
                 ],
                 "temperature": 0,
+                "seed": getattr(self.settings, "seed", 42) or 42,
                 "max_tokens": self.settings.openrouter_output_tokens,
                 "stream": False,
             }

@@ -317,6 +317,11 @@ _PROJECT_INTENTION = re.compile(
     r"\b(?:plan(?:s|ned|ning)?|proposed|future|hypothetical|conceptual|"
     r"tutorial|coursework|studying|learning|intend(?:ing)?|would\s+build|"
     r"will\s+build|not\s+(?:built|completed|implemented|delivered))\b", re.I)
+_NON_ACTION_VERBS = re.compile(
+    r"^(?:interested|planned|intended|wanted|hoped|aspired|started|attempted|tried|"
+    r"learning|unimplemented|unrelated|limited|detailed|related|federated|tiered|advanced)$",
+    re.I,
+)
 
 
 def _has_affirmative_action(value: str) -> bool:
@@ -324,10 +329,21 @@ def _has_affirmative_action(value: str) -> bool:
     for verb in (list(_PERFORMED.finditer(value))
                  + list(_FIRST_PERSON_REPORTED_ACTION.finditer(value))
                  + list(_PAST_WORK_CLAUSE.finditer(value))):
+        verb_raw = verb.group(0).strip(" -•*\n\r\t")
+        tokens = re.findall(r"[A-Za-z]+", verb_raw)
+        verb_word = tokens[-1].lower() if tokens else ""
+        if _NON_ACTION_VERBS.match(verb_word):
+            continue
         prior = re.split(r"[.;!?]", value[max(0, verb.start() - 100):verb.start()])[-1]
         if re.search(r"\b(?:never|not|without|failed\s+to|did\s+not|"
-                     r"would|will|plan\s+to|intend\s+to)\s+"
-                     r"(?:(?:personally|actually|professionally|directly|ever)\s+){0,3}$",
+                     r"would|will|plan\s+to|intend\s+to|not\s+yet)\s+"
+                     r"(?:(?:personally|actually|professionally|directly|independently|ever)\s+){0,3}$",
+                     prior, re.I):
+            continue
+        if re.search(r"\b(?:never|not|without|failed\s+to|did\s+not|"
+                     r"would|will|plan\s+to|intend\s+to|not\s+yet)\s+"
+                     r"(?:[a-z-]+\s+){0,5}"
+                     r"(?:or|nor)\s+(?:(?:personally|actually|professionally|directly|independently|ever)\s+){0,3}$",
                      prior, re.I):
             continue
         return True

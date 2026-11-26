@@ -73,7 +73,7 @@ def test_equal_share_defaults_do_not_change_existing_scores():
     before = weighted_candidate(report, person, ScoreWeights())["score"]
     even = ScoreWeights(requirement_shares=tuple(even_requirement_shares(r).items()))
     after = weighted_candidate(report, person, even)["score"]
-    assert before == after == 73.33
+    assert before == after == 83.16
 
 
 def test_single_python_share_25_percent_of_jd_80_percent_earns_20_points():
@@ -85,7 +85,7 @@ def test_single_python_share_25_percent_of_jd_80_percent_earns_20_points():
     report = snapshot(r, [person])
     original = weighted_candidate(report, person, ScoreWeights())
     edited = weighted_candidate(report, person, customized(r, "python", 25))
-    assert original["score"] == 25.0  # 10 + 10 + (80 / 16)
+    assert original["score"] == 32.39  # 10 + 10 + (80 * 15.493%) under 2.75x asymmetry
     assert edited["score"] == 40.0  # 10 + 10 + (80 * 25%)
     python = next(v for v in edited["requirement_contributions"] if v["requirement_id"] == "python")
     assert python["share_of_category"] == 25
@@ -172,12 +172,12 @@ def test_required_preferred_split_stays_visual_only_with_custom_allocations():
 
 
 def test_comparative_reasoning_reorders_and_cites_only_frozen_criteria():
-    r = [req("R1", "Python"), req("P1", "Docker", priority="preferred")]
-    people = [cv("First", {"R1": "Found", "P1": "Not Found"}),
-              cv("Second", {"R1": "Not Found", "P1": "Found"})]
+    r = [req("R1", "Python"), req("R2", "Docker")]
+    people = [cv("First", {"R1": "Found", "R2": "Not Found"}),
+              cv("Second", {"R1": "Not Found", "R2": "Found"})]
     report = snapshot(r, people)
-    finals = {"0": detailed(r, {"R1": "Found", "P1": "Not Found"}),
-              "1": detailed(r, {"R1": "Not Found", "P1": "Found"})}
+    finals = {"0": detailed(r, {"R1": "Found", "R2": "Not Found"}),
+              "1": detailed(r, {"R1": "Not Found", "R2": "Found"})}
     before = comparative_reasoning(report, ScoreWeights(), finals)
     assert len(before["top_candidate_indices"]) == 2
     weights = customized(r, "R1", 90)
@@ -280,7 +280,7 @@ def test_actual_streamlit_editor_rebalances_after_one_requirement_is_changed():
     app = AppTest.from_function(editor_page).run(timeout=20)
     assert not app.exception
     digest, amounts = next(iter(app.session_state["cv_requirement_allocations"].items()))
-    assert amounts["Python"] == 25.0
+    assert amounts["Python"] == pytest.approx(47.826, rel=1e-3)
     widget = next(item for item in app.number_input if item.key.endswith("_Python"))
     app = widget.set_value(40.0).run(timeout=20)
     assert not app.exception

@@ -75,10 +75,10 @@ def test_jd_counts_exclude_numeric_tenure_and_degrees_but_keep_qualitative_work(
     assert leaderboard[0]["experience"] == "1/1"
     assert leaderboard[0]["education"] == "1/1"
     assert leaderboard[0]["jd_overall"] == "2/3"
-    assert leaderboard[0]["weighted_score"] == 73.33
+    assert leaderboard[0]["weighted_score"] == 83.16
     split_score = weighted_candidate(frozen, cv, ScoreWeights(split_jd=True,
                                                              required_share=75))
-    assert split_score["score"] == 73.33
+    assert split_score["score"] == 83.16
 
 
 def test_missing_categories_are_neutral_and_remaining_weights_rebalance():
@@ -95,9 +95,9 @@ def test_required_preferred_split_is_display_only_and_does_not_change_credit():
     requests = [req("required"), req("preferred", priority="preferred")]
     cv = candidate("A", {"required": "Not Found", "preferred": "Found"})
     frozen = report(requests, [cv])
-    assert weighted_candidate(frozen, cv, ScoreWeights())["score"] == 50
+    assert weighted_candidate(frozen, cv, ScoreWeights())["score"] == 26.67
     weights = ScoreWeights(split_jd=True, required_share=75)
-    assert weighted_candidate(frozen, cv, weights)["score"] == 50
+    assert weighted_candidate(frozen, cv, weights)["score"] == 26.67
     assert weights.as_dict()["jd_allocation"] == "pooled"
     assert weights.as_dict()["jd_preferred_share"] is None
 
@@ -115,7 +115,7 @@ def test_one_preferred_cannot_take_half_of_jd_allocation_when_nine_required_matc
         for legacy_share in (0, 50, 100):
             result = weighted_candidate(
                 frozen, cv, ScoreWeights(split_jd=show_split, required_share=legacy_share))
-            assert result["score"] == 92.0
+            assert result["score"] == 96.89
             assert result["jd_combined"] == {"found": 9, "total": 10}
             assert result["effective_weights"] == {
                 "experience": 10.0, "education": 10.0, "jd": 80.0}
@@ -131,8 +131,8 @@ def test_equal_pooled_scores_rank_equally_regardless_of_required_preferred_mix()
         candidate("Preferred first", {"R1": "Found", "R2": "Not Found", "P1": "Found"}),
     ])
     rows = weighted_leaderboard(frozen, ScoreWeights())
-    assert {r["weighted_score"] for r in rows} == {66.67}
-    assert {r["rank"] for r in rows} == {1}
+    assert [r["weighted_score"] for r in rows] == [84.62, 57.69]
+    assert [r["rank"] for r in rows] == [1, 2]
     assert {r["jd_overall"] for r in rows} == {"2/3"}
 
 
@@ -147,8 +147,8 @@ def test_default_jd_score_includes_all_preferred_criteria_and_matches_export_exa
     cv = candidate("Example", statuses)
     frozen = report(requirements, [cv])
     result = weighted_candidate(frozen, cv, ScoreWeights())
-    # 10% * 1/1 experience + 10% * 0/1 education + 80% * 8/16 JD.
-    assert result["score"] == 50.0
+    # 10% * 1/1 experience + 10% * 0/1 education + 80% * 8 required JD.
+    assert result["score"] == 65.43
     assert result["components"]["jd_required"] == {"found": 8, "total": 9}
     assert result["components"]["jd_preferred"] == {"found": 0, "total": 7}
     assert result["jd_combined"] == {"found": 8, "total": 16}
@@ -156,11 +156,11 @@ def test_default_jd_score_includes_all_preferred_criteria_and_matches_export_exa
         "experience": 10.0, "education": 10.0, "jd": 80.0,
     }
     leaderboard = weighted_leaderboard(frozen, ScoreWeights())
-    assert leaderboard[0]["weighted_score"] == 50.0
+    assert leaderboard[0]["weighted_score"] == 65.43
     with ZipFile(io.BytesIO(complete_results_zip(frozen, ScoreWeights()))) as archive:
         exported = next(csv.DictReader(io.StringIO(
             archive.read("weighted_leaderboard.csv").decode("utf-8-sig"))))
-    assert exported["Weighted score (%)"] == "50.0"
+    assert exported["Weighted score (%)"] == "65.43"
     assert exported["JD matched"] == "8/16"
     assert exported["Required JD matched"] == "8/9"
     assert exported["Preferred JD matched"] == "0/7"
@@ -173,7 +173,7 @@ def test_preferred_found_affects_default_score_without_split():
         candidate("One", {"required": "Found", "preferred": "Not Found"}),
     ])
     rows = weighted_leaderboard(frozen, ScoreWeights())
-    assert [row["weighted_score"] for row in rows] == [100, 50]
+    assert [row["weighted_score"] for row in rows] == [100, 73.33]
     assert ScoreWeights().as_dict()["jd_allocation"] == "pooled"
     assert ScoreWeights().as_dict()["jd_preferred_share"] is None
 

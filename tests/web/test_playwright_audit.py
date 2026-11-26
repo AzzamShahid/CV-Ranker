@@ -227,7 +227,7 @@ def test_playwright_live_two_click_verification():
         page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
 
         failed_requests: list[str] = []
-        page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}") if res.status >= 400 else None)
+        page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}: {res.text()[:200]}") if res.status >= 400 else None)
 
         captured_job_ids: list[str] = []
         def handle_response(res):
@@ -384,4 +384,366 @@ def test_playwright_live_two_click_verification():
         assert len(m_violations) == 0, f"Mobile touch-target violations found on overview:\n" + "\n".join(m_violations)
 
         browser.close()
+
+
+@pytest.mark.skipif(not is_backend_alive(), reason="Backend daemon not running on 127.0.0.1:8765")
+def test_playwright_manual_jd_end_to_end(tmp_path):
+    """Playwright Test 1: Manual JD End-to-End.
+    
+    In headless Chromium against http://127.0.0.1:8765:
+    1. Open workspace.
+    2. Switch to 'Type / Paste JD'.
+    3. Type a real multi-requirement JD directly into the <textarea> (NO JD file upload).
+    4. Attach CVs.
+    5. Click the real 'Start Assessment' button.
+    6. Wait for worker completion.
+    7. Verify extracted requirements and verified scores render on the Results screen.
+    """
+    store = Store()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+
+        console_errors: list[str] = []
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+
+        failed_requests: list[str] = []
+        page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}: {res.text()[:200]}") if res.status >= 400 else None)
+
+        # 1. Create a fresh test workspace
+        test_ws_name = f"Manual_JD_E2E_{time.time_ns()}"
+        page.goto(f"{BASE_URL}/", wait_until="networkidle")
+        ws_input = page.locator("input[placeholder*='workspace title']")
+        ws_input.fill(test_ws_name)
+        create_btn = page.locator("button:has-text('Create workspace')")
+        create_btn.click()
+        page.wait_for_url("**/w/*", timeout=10000)
+        ws_id = page.url.split("/w/")[1].split("/")[0].split("?")[0]
+
+        # 2. Upload candidate CVs (via file upload dropzone)
+        cv1_file = tmp_path / "Applicant_Aisha.txt"
+        cv1_file.write_text(
+            "Professional Summary: Senior Software Engineer with 6 years experience.\n"
+            "Education: Bachelor of Science in Computer Science.\n"
+            "Skills: Python, Machine Learning, Deep Learning, PyTorch, LangChain, Cloud APIs.\n"
+            "Experience: Built production LLM pipelines and computer vision microservices.",
+            encoding="utf-8"
+        )
+        cv2_file = tmp_path / "Applicant_Zain.txt"
+        cv2_file.write_text(
+            "Summary: Junior developer learning data science.\n"
+            "Education: In-progress student in Business Administration.\n"
+            "Skills: Basic Python, HTML, CSS.\n"
+            "Currently learning: Machine Learning, NLP, LangChain.",
+            encoding="utf-8"
+        )
+        page.set_input_files("#dock-upload-cv", [str(cv1_file), str(cv2_file)])
+        page.wait_for_selector(":has-text('2 Staged')", timeout=10000)
+
+        # 3. Switch to 'Type / Paste JD'
+        segmented_text_btn = page.locator(".segmented-btn:has-text('Type / Paste JD')")
+        segmented_text_btn.wait_for(state="visible", timeout=5000)
+        segmented_text_btn.click()
+        page.wait_for_timeout(200)
+
+        # 4. Type a real multi-requirement JD directly into the textarea (NO file upload)
+        textarea = page.locator("#manual-jd-textarea")
+        textarea.wait_for(state="visible", timeout=5000)
+        sample_jd = (
+            "Job Title: Senior AI Applications Engineer\n"
+            "Required Qualifications:\n"
+            "- Minimum 3 years of professional experience developing Python applications\n"
+            "- Completed Bachelor's degree in Computer Science or related engineering field\n"
+            "- Practical expertise in Machine Learning and Deep Learning frameworks\n"
+            "- Hands-on experience developing LLM integrations with LangChain\n"
+            "Preferred Qualifications:\n"
+            "- Cloud deployment experience on GCP or AWS\n"
+            "- Familiarity with vector search and agentic workflows"
+        )
+        textarea.fill(sample_jd)
+        page.wait_for_timeout(300)
+
+        # Verify active source indicator shows Typed Text
+        source_badge = page.locator("#active-jd-source-badge")
+        assert "Typed Text" in source_badge.inner_text()
+
+        # 5. Open Pipeline Controls -> Step 4 Launch Assessment
+        if not page.locator(".pipeline-step-tab").first.is_visible():
+            if not page.locator(".pipeline-step-tab").first.is_visible():
+                cfg_btn = page.locator("button:has-text('Configure Pipeline')")
+                if cfg_btn.is_visible():
+                    cfg_btn.click()
+                    page.wait_for_timeout(300)
+
+        tab4 = page.locator(".pipeline-step-tab:has-text('Launch Assessment')")
+        tab4.wait_for(state="visible", timeout=5000)
+        tab4.click()
+        page.wait_for_timeout(300)
+
+        # 6. Click the real "Start Assessment" button
+        start_btn = page.locator("button:has-text('Start Assessment'), button:has-text('Start New Assessment')").first
+        start_btn.wait_for(state="visible", timeout=10000)
+        assert not start_btn.is_disabled(), "Start Assessment should be enabled with typed JD text"
+        start_btn.click()
+
+        # 7. Wait for worker completion (job state terminal)
+        t_start = time.time()
+        completed_job_id = None
+        while time.time() - t_start < 180:
+            active_jobs = store.jobs(ws_id)
+            assess_jobs = [j for j in active_jobs if j.get("kind") == "assess"]
+            if assess_jobs:
+                latest = assess_jobs[0]
+                if latest.get("state") in ("completed", "completed_with_errors"):
+                    completed_job_id = latest["id"]
+                    break
+            time.sleep(2)
+
+        assert completed_job_id is not None, f"Candidate assessment job did not complete within timeout. Failed requests: {failed_requests}"
+
+        # 8. Navigate to Rankings screen and verify requirements & scores
+        page.goto(f"{BASE_URL}/w/{ws_id}/rankings/{completed_job_id}", wait_until="networkidle")
+        page.wait_for_selector(".cockpit-table, table", timeout=15000)
+
+        # Verify report in DB
+        rep = store.report(ws_id, completed_job_id)
+        assert rep is not None, "Report must be generated in DB"
+        assert len(rep.get("requirements", [])) >= 4, f"Expected >= 4 extracted requirements, got {len(rep.get('requirements', []))}"
+        assert len(rep.get("candidates", [])) == 2, f"Expected 2 candidates, got {len(rep.get('candidates', []))}"
+
+        # Assert zero console errors
+        critical_errors = [e for e in console_errors if "favicon" not in e and "sourcemap" not in e.lower()]
+        assert len(critical_errors) == 0, f"Console errors: {critical_errors}"
+
+        # Clean up test workspace
+        try:
+            store.remove_workspace(ws_id)
+        except Exception:
+            pass
+
+        browser.close()
+
+
+@pytest.mark.skipif(not is_backend_alive(), reason="Backend daemon not running on 127.0.0.1:8765")
+def test_playwright_manual_jd_mobile_390x844():
+    """Verify manual JD controls, toggle behavior, touch targets, and layout at 390x844 mobile viewport."""
+    store = Store()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+
+        # 1. Create a fresh test workspace
+        test_ws_name = f"Manual_JD_Mobile_{time.time_ns()}"
+        page.goto(f"{BASE_URL}/", wait_until="networkidle")
+        ws_input = page.locator("input[placeholder*='workspace title']")
+        ws_input.fill(test_ws_name)
+        create_btn = page.locator("button:has-text('Create workspace')")
+        create_btn.click()
+        page.wait_for_url("**/w/*", timeout=10000)
+        ws_id = page.url.split("/w/")[1].split("/")[0].split("?")[0]
+
+        # 2. Check segmented buttons at 390x844 touch targets (>= 44x44px)
+        page.locator(".segmented-btn").first.wait_for(state="visible", timeout=10000)
+        segmented_btns = page.locator(".segmented-btn").all()
+        assert len(segmented_btns) >= 2, "Expected segmented buttons for JD mode toggle"
+        for btn in segmented_btns:
+            box = btn.bounding_box()
+            assert box is not None, f"Button {btn.inner_text()} must have bounding box"
+            assert box["width"] >= 44, f"Button {btn.inner_text()} width {box['width']} < 44px"
+            assert box["height"] >= 44, f"Button {btn.inner_text()} height {box['height']} < 44px"
+
+        # 3. Toggle to 'Type / Paste JD'
+        type_btn = page.locator(".segmented-btn:has-text('Type / Paste JD')")
+        type_btn.click()
+        page.wait_for_timeout(200)
+
+        # 4. Verify textarea is visible and fits viewport
+        textarea = page.locator("#manual-jd-textarea")
+        assert textarea.is_visible(), "Textarea #manual-jd-textarea must be visible after clicking toggle"
+        t_box = textarea.bounding_box()
+        assert t_box is not None
+        assert t_box["width"] > 200, f"Textarea width {t_box['width']} should fit mobile viewport"
+
+        # 5. Toggle back to 'Upload JD File'
+        upload_btn = page.locator(".segmented-btn:has-text('Upload JD File')")
+        upload_btn.click()
+        page.wait_for_timeout(200)
+        assert page.locator("label:has-text('Upload New JD')").is_visible(), "Upload New JD button must be visible in upload mode"
+        assert not page.locator("#manual-jd-textarea").is_visible(), "Manual JD textarea must be hidden in upload mode"
+
+        # 6. Toggle back to Type / Paste JD and check zero horizontal overflow
+        type_btn.click()
+        page.wait_for_timeout(200)
+        scroll_width = page.evaluate("() => document.documentElement.scrollWidth")
+        client_width = page.evaluate("() => document.documentElement.clientWidth")
+        assert scroll_width <= client_width, f"Horizontal overflow detected: scrollWidth={scroll_width} > clientWidth={client_width}"
+
+        # Clean up
+        try:
+            store.remove_workspace(ws_id)
+        except Exception:
+            pass
+        browser.close()
+
+
+@pytest.mark.skipif(not is_backend_alive(), reason="Backend daemon not running on 127.0.0.1:8765")
+def test_playwright_back_to_back_determinism_gate():
+    """Playwright Test 2: Back-to-Back Live Determinism Gate.
+    
+    Triggers TWO consecutive live runs (run_A and run_B) via real UI clicks
+    against the 7-candidate benchmark workspace (fdeefb13e04442b5806c254a92eb8e8a).
+    
+    PASS condition:
+    - 0 unverified criteria across all 7 candidates in both runs.
+    - Identical top-3 rank order.
+    - Per-candidate score drift <= 5.0 pts between run_A and run_B.
+    
+    FAIL-FAST condition:
+    - If any candidate hits unverified or drifts > 5.0 pts, dump differing criterion
+      verdicts and stop.
+    """
+    from backend.engine_service import projection
+
+    target_ws = "fdeefb13e04442b5806c254a92eb8e8a"
+    store = Store()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+
+        console_errors: list[str] = []
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+
+        failed_requests: list[str] = []
+        page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}: {res.text()[:200]}") if res.status >= 400 else None)
+
+        captured_jobs: list[str] = []
+        def on_response(res):
+            if "/assessment-jobs" in res.url and res.status < 300:
+                try:
+                    d = res.json()
+                    if isinstance(d, dict) and "id" in d:
+                        captured_jobs.append(d["id"])
+                except Exception:
+                    pass
+        page.on("response", on_response)
+
+        # Ensure no job is currently in progress
+        t_wait = time.time()
+        while time.time() - t_wait < 60:
+            running = [j for j in store.jobs(target_ws) if j.get("state") in ("queued", "running")]
+            if not running:
+                break
+            time.sleep(1)
+
+        # Function to execute one assessment run via UI clicks
+        def execute_run(run_label: str) -> str:
+            initial_count = len(captured_jobs)
+            page.goto(f"{BASE_URL}/w/{target_ws}/overview", wait_until="networkidle")
+
+            if not page.locator(".pipeline-step-tab").first.is_visible():
+                cfg_btn = page.locator("button:has-text('Configure Pipeline')")
+                if cfg_btn.is_visible():
+                    cfg_btn.click()
+                    page.wait_for_timeout(300)
+
+            tab4 = page.locator(".pipeline-step-tab:has-text('Launch Assessment')")
+            tab4.wait_for(state="visible", timeout=8000)
+            tab4.click()
+            page.wait_for_timeout(300)
+
+            start_btn = page.locator("button:has-text('Start Assessment'), button:has-text('Start New Assessment')").first
+            start_btn.wait_for(state="visible", timeout=15000)
+
+            t_enable = time.time()
+            while start_btn.is_disabled() and time.time() - t_enable < 15:
+                page.wait_for_timeout(500)
+            assert not start_btn.is_disabled(), f"Start Assessment button for {run_label} should be enabled"
+            start_btn.click()
+
+            t_capture = time.time()
+            while len(captured_jobs) <= initial_count and time.time() - t_capture < 15:
+                page.wait_for_timeout(500)
+            assert len(captured_jobs) > initial_count, f"Failed to capture job for {run_label}"
+            job_id = captured_jobs[-1]
+
+            t_run = time.time()
+            terminal_state = None
+            while time.time() - t_run < 360:
+                rec = store.get_job_record(job_id)
+                st = rec.get("state")
+                if st in ("completed", "completed_with_errors", "failed", "cancelled"):
+                    terminal_state = st
+                    break
+                page.wait_for_timeout(2000)
+
+            assert terminal_state in ("completed", "completed_with_errors"), f"{run_label} failed with state {terminal_state}"
+            return job_id
+
+        # Execute Run A
+        job_id_A = execute_run("run_A")
+        page.wait_for_timeout(2000)
+
+        # Execute Run B
+        job_id_B = execute_run("run_B")
+        assert job_id_A != job_id_B, "run_A and run_B must be separate job IDs"
+
+        # Query reports and project leaderboards
+        weight_doc = store.weights(target_ws)
+        rep_A = store.report(target_ws, job_id_A)
+        rep_B = store.report(target_ws, job_id_B)
+        board_A = projection(rep_A, weight_doc["body"])
+        board_B = projection(rep_B, weight_doc["body"])
+
+        assert len(board_A) == 7, f"Expected 7 candidates in run_A, got {len(board_A)}"
+        assert len(board_B) == 7, f"Expected 7 candidates in run_B, got {len(board_B)}"
+
+        # FAIL-FAST Check 1: 0 unverified criteria across all candidates
+        for row in board_A:
+            assert row["unverified_count"] == 0, f"run_A candidate {row['candidate']} has {row['unverified_count']} unverified criteria!"
+            assert row["score_status"] == "Verified", f"run_A candidate {row['candidate']} score_status: {row['score_status']}"
+        for row in board_B:
+            assert row["unverified_count"] == 0, f"run_B candidate {row['candidate']} has {row['unverified_count']} unverified criteria!"
+            assert row["score_status"] == "Verified", f"run_B candidate {row['candidate']} score_status: {row['score_status']}"
+
+        # FAIL-FAST Check 2: Identical top-3 rank order
+        top3_A = [r["candidate"] for r in board_A[:3]]
+        top3_B = [r["candidate"] for r in board_B[:3]]
+        assert top3_A == top3_B, f"Top-3 rank order mismatch:\nrun_A: {top3_A}\nrun_B: {top3_B}"
+
+        # FAIL-FAST Check 3: Per-candidate score drift <= 5.0 pts
+        scores_A = {r["candidate"]: r["weighted_score"] for r in board_A}
+        scores_B = {r["candidate"]: r["weighted_score"] for r in board_B}
+        max_drift = 0.0
+        drift_report = []
+        for cand, sA in scores_A.items():
+            sB = scores_B.get(cand, 0.0)
+            drift = abs(sA - sB)
+            max_drift = max(max_drift, drift)
+            drift_report.append(f"{cand}: run_A={sA:.2f}%, run_B={sB:.2f}%, delta={drift:.2f} pts")
+
+        if max_drift > 5.0:
+            diff_lines = ["\nVERDICT DIFFERENCES:"]
+            cand_map_A = {c["candidate_name"]: c for c in rep_A["candidates"]}
+            cand_map_B = {c["candidate_name"]: c for c in rep_B["candidates"]}
+            for cand in scores_A:
+                cA = cand_map_A.get(cand, {})
+                cB = cand_map_B.get(cand, {})
+                vA = {a["requirement_id"]: (a.get("current_decision") or {}).get("verdict") or a.get("unified_status") for a in cA.get("assessments", [])}
+                vB = {a["requirement_id"]: (a.get("current_decision") or {}).get("verdict") or a.get("unified_status") for a in cB.get("assessments", [])}
+                for rid in vA:
+                    if vA.get(rid) != vB.get(rid):
+                        diff_lines.append(f"  {cand} - {rid}: run_A={vA.get(rid)} vs run_B={vB.get(rid)}")
+            pytest.fail(f"Max score drift {max_drift:.2f} pts exceeds 5.0 pt gate!\n" + "\n".join(drift_report) + "\n".join(diff_lines))
+
+        # Viewport & Console Gate
+        critical_errors = [e for e in console_errors if "favicon" not in e and "sourcemap" not in e.lower()]
+        assert len(critical_errors) == 0, f"Console errors: {critical_errors}"
+        assert len(failed_requests) == 0, f"Failed network requests: {failed_requests}"
+
+        browser.close()
+
 

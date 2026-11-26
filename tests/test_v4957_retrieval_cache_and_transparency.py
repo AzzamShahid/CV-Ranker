@@ -246,6 +246,6 @@ def test_required_preferred_pool_remains_unbiased_and_transferable_unscored():
     report = RankingReport(job_description_source="unit-test", jd_validation_mode="frozen",
                            yake_candidates=[], requirements=reqs, candidates=[candidate])
     scored = weighted_candidate(report, candidate, ScoreWeights(experience=10, education=10, jd=80))
-    assert scored["score"] == 100 / 16  # Only JD category is active and normalized
+    assert scored["score"] == 3.15  # Only JD category is active and normalized with 2.75x asymmetry
     assert not scored["provisional"]
-    assert sum(row["earned_points"] for row in scored["requirement_contributions"]) == scored["score"]
+    assert round(sum(row["earned_points"] for row in scored["requirement_contributions"]), 2) == scored["score"]
